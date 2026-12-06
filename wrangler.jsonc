@@ -1,0 +1,9 @@
+// 모의투자 일지 — Cloudflare Workers (화면 + 서버) + D1
+// Deploy 버튼으로 설치하면 D1 저장소(stock-diary-db)가 자동으로 만들어져요. database_id는 비워 둡니다.
+{
+  "name": "stock-diary",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "assets": { "directory": "dist", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*"] },
+  "d1_databases": [{ "binding": "DB", "database_name": "stock-diary-db", "migrations_dir": "migrations","database_id": "139300a1-bfd0-4c1d-ae8d-927b2d12dd53" }]
+}

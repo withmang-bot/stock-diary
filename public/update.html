@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>자동 업데이트 켜기 · STOCK DIARY</title>
+<link rel="icon" href="/icon-180.png">
+<style>
+  body { margin: 0; background: #f6f7f5; color: #2b2f2c; font: 16px/1.7 -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; }
+  main { max-width: 560px; margin: 40px auto; padding: 28px 30px; background: #fff; border-radius: 14px; box-shadow: 0 2px 10px #0001; }
+  h1 { color: #0F5132; font-size: 22px; margin: 0 0 6px; }
+  p { margin: 8px 0; }
+  .muted { color: #6b736e; font-size: 14px; }
+  label { display: block; margin-top: 18px; font-weight: 600; }
+  input { width: 100%; box-sizing: border-box; margin-top: 6px; padding: 10px 12px; font-size: 16px; border: 1px solid #cfd6d1; border-radius: 8px; }
+  input:focus { outline: none; border-color: #0F5132; }
+  button { margin-top: 22px; width: 100%; padding: 13px; font-size: 17px; font-weight: 600; color: #fff; background: #0F5132; border: 0; border-radius: 10px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  ol { padding-left: 22px; margin: 6px 0; }
+  .box { margin-top: 22px; padding: 14px 16px; background: #e6f0eb; border-radius: 10px; font-size: 15px; }
+  #msg { margin-top: 12px; color: #b8433a; font-size: 14px; }
+  a { color: #0F5132; }
+</style>
+</head>
+<body>
+<main>
+  <h1>자동 업데이트 켜기</h1>
+  <p>한 번만 해 두면, 매일 새벽 3시에 새 기능을 저절로 받아요.<br><span class="muted">적어 둔 일지와 기록은 그대로 있어요.</span></p>
+
+  <label for="id">내 GitHub 아이디</label>
+  <input id="id" placeholder="예: kim-sister" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <p class="muted">GitHub에 로그인한 뒤 오른쪽 위 동그란 사진을 누르면 맨 위에 보이는 이름이에요.</p>
+
+  <label for="repo">내 저장소 이름</label>
+  <input id="repo" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <p class="muted">설치할 때 정한 이름이라 보통 그대로 두면 돼요.</p>
+
+  <button id="go">GitHub에서 켜기</button>
+  <div id="msg"></div>
+
+  <div class="box">
+    <b>GitHub 화면이 열리면</b>
+    <ol>
+      <li><b style="color:#c62828">바로 붙여넣지 마세요.</b> 열리자마자 커서가 맨 위 파일 이름 칸에 있어서, 그대로 붙여넣으면 오류가 나요. 아래 넓은 칸의 <b>Enter file contents here</b> 글자를 <b>먼저 한 번 클릭</b>한 뒤 <b>붙여넣기</b> 해요. (내용은 버튼을 누를 때 이미 복사됐어요 · 윈도우 Ctrl+V · 맥 ⌘V · 휴대폰은 길게 눌러 붙여넣기)
+        <img src="/paste-here.png" alt="깃허브 화면: 맨 위 이름 칸은 건드리지 말고, 아래 넓은 칸을 먼저 클릭한 뒤 붙여넣기" style="display:block;width:100%;margin:8px 0 4px;border:1px solid #cfd8d3;border-radius:10px"></li>
+      <li>오른쪽 위 초록색 <b>Commit changes...</b> 버튼을 눌러요.</li>
+      <li>작은 창이 뜨면 아래쪽 초록색 <b>Commit changes</b>를 한 번 더 눌러요.</li>
+    </ol>
+    끝이에요. 이 창은 닫아도 돼요.
+  </div>
+  <p id="done" class="muted" style="display:none">✓ 내용을 복사했어요. 열린 GitHub 화면 아래 넓은 칸을 먼저 클릭한 뒤 붙여넣기 하세요.</p>
+</main>
+<script>
+  const KEY = 'mi_github_id';
+  // 이 앱 주소의 첫 부분(예: stock-diary.xxx.workers.dev → stock-diary)이 설치 때 정한 이름 = 저장소 이름
+  const UPSTREAM = 'https://raw.githubusercontent.com/moamoa-money/stock-diary/main/.github/workflows/sync-upstream.yml';
+  const $ = (s) => document.getElementById(s);
+  const host = location.hostname.split('.')[0];
+  $('repo').value = /^[A-Za-z0-9._-]+$/.test(host) && host !== 'localhost' ? host : 'stock-diary';
+  $('id').value = localStorage.getItem('mi_github_id') || '';
+  // 깃허브가 내용을 주소에 담아 보내면 500 오류를 내서: 내용은 미리 받아 두었다가 누르는 순간 복사하고, 빈 새 파일 화면만 연다
+  let text = '';
+  fetch(UPSTREAM, { cache: 'no-store' }).then((r) => r.ok ? r.text() : '').then((t) => { text = t; }).catch(() => {});
+  $('go').onclick = () => {
+    const id = $('id').value.trim().replace(/^@/, ''), repo = $('repo').value.trim();
+    $('msg').textContent = '';
+    if (!/^[A-Za-z0-9-]+$/.test(id)) { $('msg').textContent = 'GitHub 아이디를 확인해 주세요 (영어·숫자·- 만 들어가요).'; return; }
+    if (!/^[A-Za-z0-9._-]+$/.test(repo)) { $('msg').textContent = '저장소 이름을 확인해 주세요.'; return; }
+    if (!text) { $('msg').textContent = '원본을 불러오는 중이에요. 잠시 뒤 다시 눌러 주세요.'; return; }
+    localStorage.setItem(KEY, id);
+    navigator.clipboard.writeText(text).catch(() => {});
+    window.open(`https://github.com/${id}/${repo}/new/main?filename=${encodeURIComponent('.github/workflows/sync-upstream.yml')}`, '_blank');
+    $('done').style.display = 'block';
+  };
+</script>
+</body>
+</html>

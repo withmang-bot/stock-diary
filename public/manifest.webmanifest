@@ -1,0 +1,12 @@
+{
+  "name": "모의투자 일지",
+  "short_name": "모의투자",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F1EFE8",
+  "theme_color": "#0F5132",
+  "icons": [
+    { "src": "/icon-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

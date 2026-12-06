@@ -48,5 +48,6 @@ DELETE FROM settings WHERE key IN ('pw_hash', 'pw_salt');
 ## 사용 조건
 개인의 비상업적 사용만 허락합니다 — [PolyForm Noncommercial 1.0.0](LICENSE).
 판매하거나 유료·상업 서비스로 쓰는 것은 금지합니다. 투자 판단과 결과의 책임은 쓰는 분에게 있어요.
+고친 버전을 다시 배포하거나 자기 것처럼 공개하는 것도 금지합니다. 공유할 때는 이 원본 저장소 링크로 해 주세요.
 
-© 2026 moamoa-money
+© 2026 모아모아 (moamoa-money)

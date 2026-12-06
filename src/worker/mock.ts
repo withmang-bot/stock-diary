@@ -1,5 +1,5 @@
 // 모의투자 일지 서버 일: 계좌 · 매매 · 일지 · 시나리오 · 지수 · 종목
-import { all, first, run, UserError, type Env } from './db';
+import { all, first, getSetting, run, setSetting, UserError, type Env } from './db';
 
 export const today = () => new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
 const isDate = (d: unknown): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
@@ -20,60 +20,172 @@ export const weekOf = (d: string) => {
   return t.toISOString().slice(0, 10);
 };
 
-interface Trade { id: number; date: string; stockId: number; name: string; side: 'buy' | 'sell'; qty: number; price: number; expect: string; actual: string; reason: string; mood: string }
-const toTrade = (r: Record<string, unknown>): Trade => ({ id: Number(r.id), date: String(r.date), stockId: Number(r.stock_id), name: String(r.name ?? ''), side: String(r.side) as 'buy' | 'sell', qty: Number(r.qty), price: Number(r.price), expect: String(r.expect ?? ''), actual: String(r.actual ?? ''), reason: String(r.reason ?? ''), mood: String(r.mood ?? '') });
+interface Trade { id: number; date: string; stockId: number; name: string; currency: 'KRW' | 'USD'; side: 'buy' | 'sell'; qty: number; price: number; expect: string; actual: string; reason: string; mood: string }
+const toTrade = (r: Record<string, unknown>): Trade => ({ id: Number(r.id), date: String(r.date), stockId: Number(r.stock_id), name: String(r.name ?? ''), currency: r.currency === 'USD' ? 'USD' : 'KRW', side: String(r.side) as 'buy' | 'sell', qty: Number(r.qty), price: Number(r.price), expect: String(r.expect ?? ''), actual: String(r.actual ?? ''), reason: String(r.reason ?? ''), mood: String(r.mood ?? '') });
 
-// ---------- 계좌: 보유 종목 · 현금 · 평가금액 ----------
+// ---------- 계좌: 보유 종목 · 현금 · 평가금액 (국내 = 원, 해외 = 달러 따로) ----------
+export type Cur = 'KRW' | 'USD';
+const cur = (v: unknown): Cur => (v === 'USD' ? 'USD' : 'KRW');
+type Stock = { id: number; name: string; link: string; currency: Cur; ticker: string; watchFrom: string | null };
+const toStock = (r: Record<string, unknown>): Stock => ({ id: Number(r.id), name: String(r.name), link: String(r.link ?? ''), currency: cur(r.currency), ticker: String(r.ticker ?? ''), watchFrom: r.watch_from ? String(r.watch_from) : null });
+type Pocket = { deposit: number; cash: number; stockValue: number; total: number };
+/** 원/달러 마지막 값 (시장 달력) — 해외 계좌를 원으로 바꿔 전체를 대략 보여 줄 때만 씀 */
+export const fxRate = (env: Env) =>
+  first(env, "SELECT v.value, v.date FROM econ_values v JOIN econ_items i ON i.id = v.item_id WHERE i.name IN ('원/달러', '환율', '원달러', 'USD/KRW') ORDER BY v.date DESC LIMIT 1", [], (r) => ({ value: Number(r.value), date: String(r.date) }));
+
+// ---------- 손절 규칙 ----------
+export type StopRule = { enabled: boolean; loss: number; even: number; trailFrom: number; trailGap: number };
+const DEFAULT_RULE: StopRule = { enabled: false, loss: 7, even: 10, trailFrom: 20, trailGap: 10 };
+export const stopRule = async (env: Env): Promise<StopRule> =>
+  (await first(env, 'SELECT * FROM stop_rule WHERE id = 1', [], (r) => ({ enabled: Number(r.enabled) === 1, loss: Number(r.loss_pct), even: Number(r.even_pct), trailFrom: Number(r.trail_from_pct), trailGap: Number(r.trail_gap_pct) }))) ?? DEFAULT_RULE;
+export async function saveStopRule(env: Env, b: Record<string, unknown>) {
+  const p = (v: unknown, name: string, lo: number, hi: number) => {
+    const n = num(String(v ?? '').replace(/[%+−-]/g, ''));
+    if (n == null || n < lo || n > hi) throw new UserError(`${name} 숫자를 다시 적어 주세요.`);
+    return n;
+  };
+  const loss = p(b.loss, '손절', 0.1, 99);
+  const even = p(b.even, '손절선 올리기', 0, 1000);
+  const trailFrom = p(b.trailFrom, '따라 올리기 시작', 0, 1000);
+  const trailGap = p(b.trailGap, '최고가에서', 0.1, 99);
+  await run(
+    env,
+    `INSERT INTO stop_rule (id, enabled, loss_pct, even_pct, trail_from_pct, trail_gap_pct, updated_at) VALUES (1, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, loss_pct = excluded.loss_pct, even_pct = excluded.even_pct, trail_from_pct = excluded.trail_from_pct, trail_gap_pct = excluded.trail_gap_pct, updated_at = excluded.updated_at`,
+    [b.enabled ? 1 : 0, loss, even, trailFrom, trailGap, Date.now()],
+  );
+}
+export async function saveStockStop(env: Env, b: Record<string, unknown>) {
+  const raw = String(b.price ?? '').trim();
+  const price = raw ? num(raw) : null;
+  if (raw && (price == null || price <= 0)) throw new UserError('손절가를 숫자로 적어 주세요. 비우면 규칙대로 돌아가요.');
+  await run(env, 'UPDATE stocks SET stop_price = ? WHERE id = ?', [price, Number(b.id)]);
+}
+export type Stop = { price: number; stage: 'base' | 'even' | 'trail' | 'manual'; high: number | null; hit: boolean };
+/** 손절선: 직접 적은 값이 있으면 그것, 아니면 규칙(산 가격 기준, 산 뒤 최고 종가로 단계 판단 — 한 번 올라간 선은 안 내려옴) */
+const stopOf = (rule: StopRule, avg: number, manual: number | null, high: number | null, last: number | null): Stop | null => {
+  if (!(avg > 0)) return null;
+  let price: number;
+  let stage: Stop['stage'];
+  if (manual) (price = manual), (stage = 'manual');
+  else if (!rule.enabled) return null;
+  else {
+    price = avg * (1 - rule.loss / 100);
+    stage = 'base';
+    const h = high ?? 0;
+    if (rule.even > 0 && h >= avg * (1 + rule.even / 100) && avg > price) (price = avg), (stage = 'even');
+    if (rule.trailFrom > 0 && h >= avg * (1 + rule.trailFrom / 100) && h * (1 - rule.trailGap / 100) > price) (price = h * (1 - rule.trailGap / 100)), (stage = 'trail');
+  }
+  return { price, stage, high, hit: last != null && last <= price };
+};
+
+// ---------- 지수 대비 수익률: 국내 = 코스피, 해외 = S&P500(또는 나스닥) ----------
+const BENCH_NAMES: Record<string, string[]> = { 코스피: ['코스피', 'KOSPI'], 'S&P500': ['S&P500', 'S&P 500', 'SP500'], 나스닥: ['나스닥', 'NASDAQ', '나스닥종합'] };
+export const benchUsd = async (env: Env) => ((await getSetting(env, 'mock_bench_usd')) === '나스닥' ? '나스닥' : 'S&P500');
+export async function saveBench(env: Env, b: Record<string, unknown>) {
+  await setSetting(env, 'mock_bench_usd', b.usd === '나스닥' ? '나스닥' : 'S&P500');
+}
+type Bench = { name: string; base: { date: string; value: number }; now: { date: string; value: number } };
+/** 기준 = 그 계좌에 처음 돈을 넣은 날 직전 장 종가, 지금 = 가장 최근 값 (시장 달력 econ_values) */
+async function benchOf(env: Env, name: string, start: string | null): Promise<Bench | null> {
+  if (!start) return null;
+  const names = BENCH_NAMES[name];
+  const q = `SELECT v.date, v.value FROM econ_values v JOIN econ_items i ON i.id = v.item_id WHERE i.name IN (${names.map(() => '?').join(',')})`;
+  const pick = (r: Record<string, unknown>) => ({ date: String(r.date), value: Number(r.value) });
+  const [base, now] = await Promise.all([
+    first(env, `${q} AND v.date < ? ORDER BY v.date DESC LIMIT 1`, [...names, start], pick),
+    first(env, `${q} ORDER BY v.date DESC LIMIT 1`, names, pick),
+  ]);
+  return base && now && base.value > 0 ? { name, base, now } : null;
+}
+
 export async function account(env: Env) {
-  const [stocks, trades, cash, lastPrices] = await Promise.all([
-    all(env, 'SELECT * FROM stocks WHERE hidden = 0 ORDER BY sort, id', [], (r) => ({ id: Number(r.id), name: String(r.name), link: String(r.link ?? '') })),
-    all(env, 'SELECT t.*, s.name FROM trades t JOIN stocks s ON s.id = t.stock_id ORDER BY t.date, t.id', [], toTrade),
-    all(env, 'SELECT * FROM cash_moves ORDER BY date, id', [], (r) => ({ id: Number(r.id), date: String(r.date), amount: Number(r.amount), memo: String(r.memo) })),
+  const [stocks, trades, cash, lastPrices, fx] = await Promise.all([
+    all(env, 'SELECT * FROM stocks WHERE hidden = 0 ORDER BY sort, id', [], toStock),
+    all(env, 'SELECT t.*, s.name, s.currency FROM trades t JOIN stocks s ON s.id = t.stock_id ORDER BY t.date, t.id', [], toTrade),
+    all(env, 'SELECT * FROM cash_moves ORDER BY date, id', [], (r) => ({ id: Number(r.id), date: String(r.date), amount: Number(r.amount), memo: String(r.memo), currency: cur(r.currency) })),
     all(env, 'SELECT p.stock_id, p.date, p.value FROM prices p JOIN (SELECT stock_id, MAX(date) d FROM prices GROUP BY stock_id) m ON m.stock_id = p.stock_id AND m.d = p.date', [], (r) => [Number(r.stock_id), { date: String(r.date), value: Number(r.value) }] as const),
+    fxRate(env),
   ]);
   const lp = new Map(lastPrices);
-  const deposit = cash.reduce((n, c) => n + c.amount, 0);
-  let cashLeft = deposit;
+  // 숨긴 종목도 매매 기록이 있으면 계좌 계산엔 넣어야 해서 통화는 전체 종목에서 찾음
+  const allStocks = await all(env, 'SELECT id, currency, stop_price FROM stocks', [], (r) => ({ id: Number(r.id), currency: cur(r.currency), stop: r.stop_price == null ? null : Number(r.stop_price) }));
+  const curOf = new Map(allStocks.map((x) => [x.id, x.currency] as const));
+  const manualStop = new Map(allStocks.map((x) => [x.id, x.stop] as const));
+  const pk = (): Pocket => ({ deposit: 0, cash: 0, stockValue: 0, total: 0 });
+  const P: Record<Cur, Pocket> = { KRW: pk(), USD: pk() };
+  for (const c of cash) (P[c.currency].deposit += c.amount), (P[c.currency].cash += c.amount);
   const hold = new Map<number, { qty: number; cost: number; first: string | null; realized: number }>();
   for (const t of trades) {
     const h = hold.get(t.stockId) ?? { qty: 0, cost: 0, first: null, realized: 0 };
+    const pocket = P[curOf.get(t.stockId) ?? 'KRW'];
     if (t.side === 'buy') {
       h.qty += t.qty;
       h.cost += t.qty * t.price;
       h.first = h.first ?? t.date;
-      cashLeft -= t.qty * t.price;
+      pocket.cash -= t.qty * t.price;
     } else {
       const avg = h.qty > 0 ? h.cost / h.qty : 0;
       h.realized += (t.price - avg) * t.qty;
       h.qty = Math.max(0, h.qty - t.qty);
       h.cost = Math.max(0, h.cost - avg * t.qty);
       if (h.qty === 0) h.first = null;
-      cashLeft += t.qty * t.price;
+      pocket.cash += t.qty * t.price;
     }
     hold.set(t.stockId, h);
+  }
+  // 손절선: 산 뒤(처음 산 날부터) 가장 높았던 종가
+  const rule = await stopRule(env);
+  const heldIds = [...hold].filter(([, h]) => h.qty > 0 && h.first).map(([id]) => id);
+  const highs = new Map<number, number>();
+  if (heldIds.length) {
+    const minFirst = heldIds.map((id) => hold.get(id)!.first!).sort()[0];
+    for (const p of await all(env, `SELECT stock_id, date, value FROM prices WHERE date >= ? AND stock_id IN (${heldIds.map(() => '?').join(',')})`, [minFirst, ...heldIds], (r) => ({ id: Number(r.stock_id), date: String(r.date), value: Number(r.value) })))
+      if (p.date >= hold.get(p.id)!.first! && p.value > (highs.get(p.id) ?? 0)) highs.set(p.id, p.value);
+  }
+  // 관심 종목(지금 안 가진 종목): 넣은 날(없으면 처음 불러온 날) 이후 첫 종가 = 기준값
+  const watchIds = stocks.filter((s) => !(hold.get(s.id)?.qty)).map((s) => s.id);
+  const watchBase = new Map<number, { date: string; value: number }>();
+  if (watchIds.length) {
+    const fromOf = new Map(stocks.map((s) => [s.id, s.watchFrom ?? ''] as const));
+    for (const p of await all(env, `SELECT stock_id, date, value FROM prices WHERE stock_id IN (${watchIds.map(() => '?').join(',')}) ORDER BY date`, watchIds, (r) => ({ id: Number(r.stock_id), date: String(r.date), value: Number(r.value) })))
+      if (!watchBase.has(p.id) && p.date >= fromOf.get(p.id)!) watchBase.set(p.id, { date: p.date, value: p.value });
   }
   const rows = stocks.map((s) => {
     const h = hold.get(s.id) ?? { qty: 0, cost: 0, first: null, realized: 0 };
     const last = lp.get(s.id) ?? null;
     const avg = h.qty > 0 ? h.cost / h.qty : 0;
     const now = last?.value ?? avg;
-    return { ...s, qty: h.qty, avg, cost: h.cost, first: h.first, realized: h.realized, last, value: h.qty * now };
+    const stop = h.qty > 0 ? stopOf(rule, avg, manualStop.get(s.id) ?? null, highs.get(s.id) ?? null, last && h.first && last.date >= h.first ? last.value : null) : null;
+    const watch = h.qty > 0 ? null : { from: s.watchFrom, base: watchBase.get(s.id) ?? null, traded: hold.has(s.id) };
+    return { ...s, qty: h.qty, avg, cost: h.cost, first: h.first, realized: h.realized, last, value: h.qty * now, stop, watch };
   });
-  const stockValue = rows.reduce((n, r) => n + r.value, 0);
-  return { today: today(), deposit, cash: cashLeft, stockValue, total: cashLeft + stockValue, stocks: rows, cashMoves: cash, started: !!cash.length };
+  for (const r of rows) P[r.currency].stockValue += r.value;
+  for (const c of ['KRW', 'USD'] as const) P[c].total = P[c].cash + P[c].stockValue;
+  // 해외 계좌를 쓰는지: 달러 입출금이나 달러 종목 매매가 있으면
+  const usesUSD = cash.some((c) => c.currency === 'USD') || trades.some((t) => curOf.get(t.stockId) === 'USD');
+  // 전체(원): 해외를 안 쓰면 국내 그대로, 쓰면 원/달러 값이 있을 때만 (없으면 null → 화면에서 안내)
+  const all_ = !usesUSD ? { deposit: P.KRW.deposit, total: P.KRW.total } : fx ? { deposit: P.KRW.deposit + P.USD.deposit * fx.value, total: P.KRW.total + P.USD.total * fx.value } : null;
+  const startOf = (c: Cur) => cash.filter((m) => m.currency === c).map((m) => m.date).sort()[0] ?? null;
+  const usdName = await benchUsd(env);
+  const [bKrw, bUsd] = await Promise.all([benchOf(env, '코스피', startOf('KRW')), usesUSD ? benchOf(env, usdName, startOf('USD')) : Promise.resolve(null)]);
+  return { today: today(), krw: P.KRW, usd: P.USD, usesUSD, fx, all: all_, stocks: rows, cashMoves: cash, started: !!cash.length, stopRule: rule, bench: { KRW: bKrw, USD: bUsd, usdName } };
 }
+
+/** 수익률 글자 (한 달 일지·카페 글용) */
+const pct = (now: number, before: number) => (before ? `${now >= before ? '▲' : '▼'}${Math.abs(((now - before) / before) * 100).toFixed(2)}%` : '—');
 
 export async function addCash(env: Env, b: Record<string, unknown>) {
   const amount = num(b.amount);
   if (!amount) throw new UserError('금액을 적어 주세요.');
-  await run(env, 'INSERT INTO cash_moves (date, amount, memo, created_at) VALUES (?, ?, ?, ?)', [needDate(b.date), amount, str(b.memo, 200), Date.now()]);
+  await run(env, 'INSERT INTO cash_moves (date, amount, memo, currency, created_at) VALUES (?, ?, ?, ?, ?)', [needDate(b.date), amount, str(b.memo, 200), cur(b.currency), Date.now()]);
 }
 export async function delCash(env: Env, id: unknown) {
   await run(env, 'DELETE FROM cash_moves WHERE id = ?', [Number(id)]);
 }
 
 // ---------- 종목 ----------
-async function stockId(env: Env, nameRaw: unknown): Promise<number> {
+async function stockId(env: Env, nameRaw: unknown, currencyRaw?: unknown): Promise<number> {
   const name = str(nameRaw, 60);
   if (!name) throw new UserError('종목 이름을 적어 주세요.');
   const old = await first(env, 'SELECT id FROM stocks WHERE name = ?', [name], (r) => Number(r.id));
@@ -82,12 +194,37 @@ async function stockId(env: Env, nameRaw: unknown): Promise<number> {
     return old;
   }
   const max = (await first(env, 'SELECT COALESCE(MAX(sort), 0) m FROM stocks', [], (r) => Number(r.m))) ?? 0;
-  await run(env, 'INSERT INTO stocks (name, sort) VALUES (?, ?)', [name, max + 1]);
+  await run(env, 'INSERT INTO stocks (name, sort, currency) VALUES (?, ?, ?)', [name, max + 1, cur(currencyRaw)]);
   return (await first(env, 'SELECT id FROM stocks WHERE name = ?', [name], (r) => Number(r.id)))!;
 }
+/** 종목 통화를 바꿀 수 있는지: 매매 기록이 있으면 계좌 돈이 꼬이니 막음 */
+async function canChangeCurrency(env: Env, id: number, to: Cur) {
+  const now = await first(env, 'SELECT currency FROM stocks WHERE id = ?', [id], (r) => cur(r.currency));
+  if (!now || now === to) return true;
+  return !(await first(env, 'SELECT 1 x FROM trades WHERE stock_id = ? LIMIT 1', [id], (r) => r.x));
+}
+const cleanTicker = (v: unknown) => str(v, 20).toUpperCase().replace(/\s/g, '');
 export async function saveStock(env: Env, b: Record<string, unknown>) {
-  if (b.id) await run(env, 'UPDATE stocks SET name = ?, link = ? WHERE id = ?', [str(b.name, 60), str(b.link, 500), Number(b.id)]);
-  else await stockId(env, b.name);
+  if (b.id) {
+    const id = Number(b.id);
+    const to = cur(b.currency ?? (await first(env, 'SELECT currency FROM stocks WHERE id = ?', [id], (r) => r.currency)));
+    if (!(await canChangeCurrency(env, id, to))) throw new UserError('매매 기록이 있는 종목은 국내·해외를 바꿀 수 없어요. 새 종목으로 넣어 주세요.');
+    const ticker = b.ticker === undefined ? undefined : cleanTicker(b.ticker);
+    const name = str(b.name, 60);
+    if (!name) throw new UserError('종목 이름을 적어 주세요.');
+    if (await first(env, 'SELECT 1 x FROM stocks WHERE name = ? AND id != ?', [name, id], (r) => r.x)) throw new UserError(`'${name}'은(는) 이미 있는 종목 이름이에요.`);
+    await run(env, `UPDATE stocks SET name = ?, link = ?, currency = ?${ticker === undefined ? '' : ', ticker = ?'} WHERE id = ?`, [name, str(b.link, 500), to, ...(ticker === undefined ? [] : [ticker]), id]);
+    if (ticker !== undefined) await setSetting(env, 'mock_auto_at', '0'); // 코드를 적으면 다음에 일지를 열 때 바로 불러오기
+  } else await stockId(env, b.name, b.currency);
+}
+/** 관심 종목 넣기: 이름·국내/해외·코드 → 오늘부터 지켜봄 (이미 있는 이름이면 다시 보이게 하고 오늘부터) */
+export async function addWatch(env: Env, b: Record<string, unknown>) {
+  const id = await stockId(env, b.name, b.currency);
+  const to = cur(b.currency);
+  if (!(await canChangeCurrency(env, id, to))) throw new UserError('매매 기록이 있는 종목은 국내·해외를 바꿀 수 없어요.');
+  await run(env, 'UPDATE stocks SET currency = ?, ticker = ?, watch_from = ? WHERE id = ?', [to, cleanTicker(b.ticker), today(), id]);
+  await setSetting(env, 'mock_auto_at', '0');
+  return { id };
 }
 export async function hideStock(env: Env, id: unknown) {
   await run(env, 'UPDATE stocks SET hidden = 1 WHERE id = ?', [Number(id)]);
@@ -95,18 +232,94 @@ export async function hideStock(env: Env, id: unknown) {
 
 export async function stockDetail(env: Env, idRaw: unknown) {
   const id = Number(idRaw);
-  const s = await first(env, 'SELECT * FROM stocks WHERE id = ?', [id], (r) => ({ id: Number(r.id), name: String(r.name), link: String(r.link ?? '') }));
+  const s = await first(env, 'SELECT * FROM stocks WHERE id = ?', [id], toStock);
   if (!s) throw new UserError('없는 종목이에요.');
   const [prices, trades] = await Promise.all([
     all(env, 'SELECT date, value FROM prices WHERE stock_id = ? ORDER BY date', [id], (r) => ({ date: String(r.date), value: Number(r.value) })),
-    all(env, 'SELECT t.*, s.name FROM trades t JOIN stocks s ON s.id = t.stock_id WHERE t.stock_id = ? ORDER BY t.date, t.id', [id], toTrade),
+    all(env, 'SELECT t.*, s.name, s.currency FROM trades t JOIN stocks s ON s.id = t.stock_id WHERE t.stock_id = ? ORDER BY t.date, t.id', [id], toTrade),
   ]);
   return { stock: s, prices, trades };
 }
 
+// ---------- 종목 값 저절로 불러오기 (야후 파이낸스 하루 종가 → prices, auto = 1) ----------
+// - 직접 적은 값(auto = 0)·매매한 날 값은 덮어쓰지 않음
+// - 국내: 6자리 종목코드(직접 적은 코드 → 네이버 주소에서 찾은 코드) + .KS (없으면 .KQ)
+// - 해외: 직접 적은 티커 → 이름이 티커 모양이면 이름 그대로 (SPY, QQQ, BRK-B …)
+// - 막히거나 못 찾으면 조용히 건너뜀 → 예전처럼 일지에 직접 적으면 됨
+export function yahooTickers(s: Pick<Stock, 'name' | 'link' | 'currency' | 'ticker'>): string[] {
+  const t = s.ticker.trim().toUpperCase();
+  if (s.currency === 'USD') {
+    const x = t || s.name.trim().toUpperCase();
+    return /^[A-Z][A-Z0-9.\-]{0,9}$/.test(x) ? [x.replace('.', '-')] : [];
+  }
+  // 국내 코드: 숫자 6자리 또는 2024년부터 쓰는 영문 섞인 새 코드(예: 0271B0 — 첫 글자 숫자 + 숫자·영문 5자)
+  if (/^\d[0-9A-Z]{5}\.(KS|KQ)$/.test(t)) return [t];
+  const code = /^\d[0-9A-Z]{5}$/.test(t) ? t : (s.link.match(/(?:code=|\/item\/|\/stock\/|\/etf\/)(\d[0-9A-Z]{5})/)?.[1] ?? '');
+  return code ? [`${code}.KS`, `${code}.KQ`] : [];
+}
+async function closes(ticker: string) {
+  const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=1mo&interval=1d`, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36', Accept: 'application/json' },
+  });
+  if (!r.ok) throw new Error(`${ticker} ${r.status}`);
+  const res = ((await r.json()) as any)?.chart?.result?.[0];
+  if (!res) throw new Error(`${ticker} 결과 없음`);
+  const ts: number[] = res.timestamp ?? [];
+  const cs: (number | null)[] = res.indicators?.quote?.[0]?.close ?? [];
+  const off = Number(res.meta?.gmtoffset ?? 0);
+  const end = Number(res.meta?.currentTradingPeriod?.regular?.end ?? 0);
+  const now = Date.now() / 1000;
+  const out: { date: string; close: number }[] = [];
+  ts.forEach((t, i) => {
+    const c = cs[i];
+    if (c == null || !isFinite(c)) return;
+    if (i === ts.length - 1 && end && now < end && t < end && t > end - 86400) return; // 아직 거래 중인 오늘 장은 빼기
+    out.push({ date: new Date((t + off) * 1000).toISOString().slice(0, 10), close: Math.round(c * 100) / 100 });
+  });
+  return out;
+}
+/** 가진 종목(그리고 지금 일지에 보이는 종목)의 최근 종가 채우기. 한 시간에 한 번만 실제로 불러옴 */
+export async function autoPrices(env: Env, force = false) {
+  const last = Number((await getSetting(env, 'mock_auto_at')) ?? 0);
+  if (!force && Date.now() - last < 3600 * 1000) return { added: 0, skipped: true };
+  await setSetting(env, 'mock_auto_at', String(Date.now()));
+  const acc = await account(env);
+  // 가진 종목 + 코드를 적은 관심 종목 (관심 종목은 넣기 전 한 달 치도 받아서 달력에서 바로 흐름을 봄)
+  const held = acc.stocks.filter((s) => s.qty > 0 || (s.watch && !s.watch.traded && s.ticker));
+  let added = 0;
+  const failed: string[] = [];
+  for (const s of held.slice(0, 40)) {
+    const from = s.qty > 0 ? (s.first ?? today()) : '0000-00-00'; // 관심 종목: 불러온 한 달 치 전부
+    const tks = yahooTickers(s);
+    if (!tks.length) continue;
+    let bars: { date: string; close: number }[] | null = null;
+    for (const tk of tks) {
+      try {
+        bars = await closes(tk);
+        if (bars.length) break;
+      } catch (e) {
+        console.error('autoPrices', tk, e);
+      }
+    }
+    if (!bars?.length) {
+      failed.push(s.name);
+      continue;
+    }
+    for (const b of bars.filter((x) => x.date >= from)) {
+      const res = await env.DB.prepare(
+        `INSERT INTO prices (stock_id, date, value, auto) VALUES (?, ?, ?, 1)
+         ON CONFLICT(stock_id, date) DO UPDATE SET value = excluded.value WHERE prices.auto = 1 AND prices.value != excluded.value`,
+      ).bind(s.id, b.date, b.close).run();
+      if (res.meta?.changes) added++;
+    }
+  }
+  await setSetting(env, 'mock_auto_last', JSON.stringify({ at: Date.now(), added, failed }));
+  return { added, failed };
+}
+
 // ---------- 매매 ----------
 export async function saveTrade(env: Env, b: Record<string, unknown>) {
-  const sid = b.stockId ? Number(b.stockId) : await stockId(env, b.name);
+  const sid = b.stockId ? Number(b.stockId) : await stockId(env, b.name, b.currency);
   const qty = num(b.qty);
   const price = num(b.price);
   if (!qty || qty <= 0) throw new UserError('수량을 적어 주세요.');
@@ -122,7 +335,7 @@ export async function delTrade(env: Env, id: unknown) {
   await run(env, 'DELETE FROM trades WHERE id = ?', [Number(id)]);
 }
 export async function tradesAll(env: Env) {
-  return all(env, 'SELECT t.*, s.name FROM trades t JOIN stocks s ON s.id = t.stock_id ORDER BY t.date DESC, t.id DESC', [], toTrade);
+  return all(env, 'SELECT t.*, s.name, s.currency FROM trades t JOIN stocks s ON s.id = t.stock_id ORDER BY t.date DESC, t.id DESC', [], toTrade);
 }
 
 // ---------- 지수 · 증시 일정: 이슈브리핑 › 시장과 같은 곳(econ_items · econ_values · econ_events)에 저장 ----------
@@ -165,13 +378,13 @@ export async function journalDay(env: Env, dateRaw: unknown) {
   const date = isDate(dateRaw) ? dateRaw : today();
   const [j, trades, sc, idx, vals, prevVals, stocks, prices] = await Promise.all([
     first(env, 'SELECT * FROM journals WHERE date = ?', [date], (r) => ({ schedule: String(r.schedule), plan: String(r.plan), mood: String(r.mood), moodNote: String(r.mood_note), thought: String(r.thought) })),
-    all(env, 'SELECT t.*, s.name FROM trades t JOIN stocks s ON s.id = t.stock_id WHERE t.date = ? ORDER BY t.id', [date], toTrade),
+    all(env, 'SELECT t.*, s.name, s.currency FROM trades t JOIN stocks s ON s.id = t.stock_id WHERE t.date = ? ORDER BY t.id', [date], toTrade),
     first(env, 'SELECT body, up, down FROM scenarios WHERE week = ?', [weekOf(date)], (r) => ({ body: String(r.body), up: String(r.up ?? ''), down: String(r.down ?? '') })),
     indexItems(env),
     all(env, 'SELECT item_id, value FROM econ_values WHERE date = ?', [date], (r) => [Number(r.item_id), Number(r.value)] as const),
-    all(env, 'SELECT v.item_id, v.value FROM econ_values v JOIN (SELECT item_id, MAX(date) d FROM econ_values WHERE date < ? GROUP BY item_id) m ON m.item_id = v.item_id AND m.d = v.date', [date], (r) => [Number(r.item_id), Number(r.value)] as const),
-    all(env, 'SELECT * FROM stocks WHERE hidden = 0 ORDER BY sort, id', [], (r) => ({ id: Number(r.id), name: String(r.name), link: String(r.link ?? '') })),
-    all(env, 'SELECT stock_id, value FROM prices WHERE date = ?', [date], (r) => [Number(r.stock_id), Number(r.value)] as const),
+    all(env, 'SELECT v.item_id, v.value, v.date FROM econ_values v JOIN (SELECT item_id, MAX(date) d FROM econ_values WHERE date < ? GROUP BY item_id) m ON m.item_id = v.item_id AND m.d = v.date', [date], (r) => [Number(r.item_id), { value: Number(r.value), date: String(r.date) }] as const),
+    all(env, 'SELECT * FROM stocks WHERE hidden = 0 ORDER BY sort, id', [], toStock),
+    all(env, 'SELECT stock_id, value, auto FROM prices WHERE date = ?', [date], (r) => [Number(r.stock_id), { value: Number(r.value), auto: Number(r.auto ?? 0) === 1 }] as const),
   ]);
   const v = new Map(vals);
   const p = new Map(prevVals);
@@ -192,8 +405,8 @@ export async function journalDay(env: Env, dateRaw: unknown) {
     review: await weekReview(env, weekOf(date)),
     weekEvents,
     notice: await getNotice(env),
-    indices: idx.map((i) => ({ ...i, value: v.get(i.id) ?? null, prev: p.get(i.id) ?? null })),
-    stocks: stocks.map((s) => ({ ...s, price: pr.get(s.id) ?? null })),
+    indices: idx.map((i) => ({ ...i, value: v.get(i.id) ?? null, prev: p.get(i.id)?.value ?? null, prevDate: p.get(i.id)?.date ?? null })),
+    stocks: stocks.map((s) => ({ ...s, price: pr.get(s.id)?.value ?? null, auto: pr.get(s.id)?.auto ?? false })),
   };
 }
 
@@ -219,10 +432,12 @@ export async function saveJournal(env: Env, b: Record<string, unknown>) {
   if (b.prices && typeof b.prices === 'object') {
     for (const [k, raw] of Object.entries(b.prices as Record<string, unknown>)) {
       const id = Number(k);
-      if (raw === '' || raw === null) await run(env, 'DELETE FROM prices WHERE stock_id = ? AND date = ?', [id, date]);
+      // 빈칸: 직접 적은 값만 지움 (저절로 불러온 값은 남김)
+      if (raw === '' || raw === null) await run(env, 'DELETE FROM prices WHERE stock_id = ? AND date = ? AND auto = 0', [id, date]);
       else {
         const n = num(raw);
-        if (n !== null) await run(env, 'INSERT INTO prices (stock_id, date, value) VALUES (?, ?, ?) ON CONFLICT(stock_id, date) DO UPDATE SET value = excluded.value', [id, date, n]);
+        // 값을 바꿨을 때만 '직접 적은 값'(auto = 0)으로 — 불러온 값을 그대로 다시 저장하면 자동 표시 유지
+        if (n !== null) await run(env, 'INSERT INTO prices (stock_id, date, value, auto) VALUES (?, ?, ?, 0) ON CONFLICT(stock_id, date) DO UPDATE SET auto = CASE WHEN prices.value = excluded.value THEN prices.auto ELSE 0 END, value = excluded.value', [id, date, n]);
       }
     }
   }
@@ -265,6 +480,7 @@ async function saveReview(env: Env, week: string, b: Record<string, unknown>) {
 const WD = ['일', '월', '화', '수', '목', '금', '토'];
 const mdK = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}(${WD[new Date(`${d}T00:00:00Z`).getUTCDay()]})`;
 const wonK = (n: number) => Math.round(n).toLocaleString('ko-KR');
+const usdK = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const DIRK: Record<string, string> = { up: '상승', down: '하락', flat: '보합' };
 const MOODK: Record<string, string> = { fear: '공포', anxious: '불안', neutral: '중립', hope: '기대', greed: '탐욕' };
 export async function monthText(env: Env, monthRaw: unknown) {
@@ -272,7 +488,7 @@ export async function monthText(env: Env, monthRaw: unknown) {
   const from = `${month}-01`, to = `${month}-31`;
   const [js, ts, evs, acc] = await Promise.all([
     all(env, 'SELECT * FROM journals WHERE date BETWEEN ? AND ? ORDER BY date', [from, to], (r) => ({ date: String(r.date), plan: String(r.plan), mood: String(r.mood), moodNote: String(r.mood_note), thought: String(r.thought) })),
-    all(env, 'SELECT t.*, s.name FROM trades t JOIN stocks s ON s.id = t.stock_id WHERE t.date BETWEEN ? AND ? ORDER BY t.date, t.id', [from, to], toTrade),
+    all(env, 'SELECT t.*, s.name, s.currency FROM trades t JOIN stocks s ON s.id = t.stock_id WHERE t.date BETWEEN ? AND ? ORDER BY t.date, t.id', [from, to], toTrade),
     all(env, 'SELECT date, title FROM econ_events WHERE date BETWEEN ? AND ? ORDER BY date, id', [from, to], (r) => ({ date: String(r.date), title: String(r.title) })),
     account(env),
   ]);
@@ -280,7 +496,24 @@ export async function monthText(env: Env, monthRaw: unknown) {
   const [y, m] = month.split('-').map(Number);
   const L: string[] = [];
   L.push(`[${y}년 ${m}월 모의투자 일지]`);
-  if (acc.started) L.push(`누적: 시작 금액 ${wonK(acc.deposit)}원 → 지금 ${wonK(acc.total)}원 (${acc.total >= acc.deposit ? '▲' : '▼'}${Math.abs(((acc.total - acc.deposit) / acc.deposit) * 100).toFixed(2)}%)`);
+  if (acc.started) {
+    if (!acc.usesUSD) L.push(`누적: 시작 금액 ${wonK(acc.krw.deposit)}원 → 지금 ${wonK(acc.krw.total)}원 (${pct(acc.krw.total, acc.krw.deposit)})`);
+    else {
+      if (acc.all) L.push(`누적 전체(원/달러 ${wonK(acc.fx!.value)}원 기준): ${wonK(acc.all.deposit)}원 → ${wonK(acc.all.total)}원 (${pct(acc.all.total, acc.all.deposit)})`);
+      if (acc.krw.deposit) L.push(`국내 계좌: ${wonK(acc.krw.deposit)}원 → ${wonK(acc.krw.total)}원 (${pct(acc.krw.total, acc.krw.deposit)})`);
+      L.push(`해외 계좌: $${usdK(acc.usd.deposit)} → $${usdK(acc.usd.total)} (${pct(acc.usd.total, acc.usd.deposit)})`);
+    }
+    // 같은 기간 지수와 비교
+    const mdS = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+    for (const [c, pk, label] of [['KRW', acc.krw, '국내'], ['USD', acc.usd, '해외']] as const) {
+      const b = acc.bench[c];
+      if (!b || !pk.deposit) continue;
+      const mine = ((pk.total - pk.deposit) / pk.deposit) * 100;
+      const idx = ((b.now.value - b.base.value) / b.base.value) * 100;
+      const d = mine - idx;
+      L.push(`같은 기간 ${b.name}: ${pct(b.now.value, b.base.value)} (${mdS(b.base.date)} → ${mdS(b.now.date)}) · ${acc.usesUSD ? `${label} 계좌` : '내 계좌'}는 ${b.name} 대비 ${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}%p`);
+    }
+  }
   const checked = ts.filter((t) => t.expect && t.actual);
   L.push(`이번 달 매매 ${ts.length}번 (매수 ${ts.filter((t) => t.side === 'buy').length} · 매도 ${ts.filter((t) => t.side === 'sell').length})${checked.length ? ` · 예상 맞힌 비율 ${checked.filter((t) => t.expect === t.actual).length}/${checked.length}` : ''}`);
   const mc = Object.entries(MOODK).map(([k, v]) => [v, ts.filter((t) => t.mood === k).length] as const).filter(([, n]) => n);
@@ -302,7 +535,7 @@ export async function monthText(env: Env, monthRaw: unknown) {
       const lines: string[] = [];
       if (ev.length) lines.push(` 일정: ${ev.join(', ')}`);
       if (j?.plan) lines.push(` 매매 계획: ${j.plan}`);
-      for (const t of dt) lines.push(` ${t.side === 'buy' ? '매수' : '매도'} ${t.name} ${t.qty}주 ${wonK(t.price)}원${t.reason ? ` · 사유: ${t.reason}` : ''}${t.expect ? ` · 예상 ${DIRK[t.expect] ?? t.expect}${t.actual ? ` → 실제 ${DIRK[t.actual] ?? t.actual}` : ''}` : ''}${t.mood ? ` · 심리: ${MOODK[t.mood] ?? t.mood}` : ''}`);
+      for (const t of dt) lines.push(` ${t.side === 'buy' ? '매수' : '매도'} ${t.name} ${t.qty}주 ${t.currency === 'USD' ? `$${usdK(t.price)}` : `${wonK(t.price)}원`}${t.reason ? ` · 사유: ${t.reason}` : ''}${t.expect ? ` · 예상 ${DIRK[t.expect] ?? t.expect}${t.actual ? ` → 실제 ${DIRK[t.actual] ?? t.actual}` : ''}` : ''}${t.mood ? ` · 심리: ${MOODK[t.mood] ?? t.mood}` : ''}`);
       if (j?.mood || j?.moodNote) lines.push(` 오늘의 심리: ${[MOODK[j.mood] ?? '', j.moodNote].filter(Boolean).join(' — ')}`);
       if (j?.thought) lines.push(` 그날의 생각: ${j.thought.replace(/\n+/g, ' ')}`);
       if (lines.length) L.push('', mdK(d), ...lines);
@@ -320,7 +553,7 @@ export async function monthText(env: Env, monthRaw: unknown) {
     for (const s of held) {
       const now = s.last?.value ?? s.avg;
       const p = s.avg ? ((now - s.avg) / s.avg) * 100 : 0;
-      L.push(`${s.name} ${s.qty}주 · 평단 ${wonK(s.avg)}원 · ${p >= 0 ? '▲' : '▼'}${Math.abs(p).toFixed(1)}%`);
+      L.push(`${s.name} ${s.qty}주 · 평단 ${s.currency === 'USD' ? `$${usdK(s.avg)}` : `${wonK(s.avg)}원`} · ${p >= 0 ? '▲' : '▼'}${Math.abs(p).toFixed(1)}%`);
     }
   }
   L.push('', '위 일지를 보고 내 매매 습관을 냉정하게 피드백해 줘.', '특히 판단이 틀린 경우와 심리가 흔들린 경우를 나눠서, 반복되는 실수가 있으면 짚어 줘.');
@@ -334,7 +567,7 @@ export async function journalList(env: Env, monthRaw: unknown) {
   const bind = month ? [`${month}-%`] : [];
   const [js, trades, scs] = await Promise.all([
     all(env, `SELECT * FROM journals ${where} ORDER BY date DESC LIMIT 120`, bind, (r) => ({ date: String(r.date), schedule: String(r.schedule), plan: String(r.plan), mood: String(r.mood), moodNote: String(r.mood_note), thought: String(r.thought) })),
-    all(env, `SELECT t.*, s.name FROM trades t JOIN stocks s ON s.id = t.stock_id ${month ? 'WHERE t.date LIKE ?' : ''} ORDER BY t.date DESC, t.id`, bind, toTrade),
+    all(env, `SELECT t.*, s.name, s.currency FROM trades t JOIN stocks s ON s.id = t.stock_id ${month ? 'WHERE t.date LIKE ?' : ''} ORDER BY t.date DESC, t.id`, bind, toTrade),
     all(env, 'SELECT week, body FROM scenarios ORDER BY week DESC', [], (r) => [String(r.week), String(r.body)] as const),
   ]);
   return { journals: js, trades, scenarios: Object.fromEntries(scs) };
@@ -354,12 +587,22 @@ export async function calendar(env: Env, monthRaw: unknown) {
     all(env, 'SELECT date, mood, thought, plan FROM journals WHERE date BETWEEN ? AND ?', [from, to], (r) => ({ date: String(r.date), mood: String(r.mood), hasNote: !!(String(r.thought) || String(r.plan)) })),
     all(env, 'SELECT date, title FROM econ_events WHERE date BETWEEN ? AND ? ORDER BY date, id', [from, to], (r) => ({ date: String(r.date), title: String(r.title) })),
   ]);
+  // 종목 종가(가진 종목·관심 종목): 달력에서 칩으로 켜서 흐름 보기
+  // 보유 = 지금 가진 종목, 관심 = 안 가진 종목 중 산 적 없거나 관심으로 다시 넣은 것 (다 판 종목은 뺌)
+  const acc = await account(env);
+  const stocks = acc.stocks
+    .filter((x) => x.qty > 0 || (x.watch && (!x.watch.traded || x.watchFrom)))
+    .map((x) => ({ id: x.id, name: x.name, currency: x.currency, kind: x.qty > 0 ? ('held' as const) : ('watch' as const) }));
+  const [sVals, sPrev] = await Promise.all([
+    all(env, 'SELECT stock_id, date, value FROM prices WHERE date BETWEEN ? AND ? ORDER BY date', [from, to], (r) => ({ id: Number(r.stock_id), date: String(r.date), value: Number(r.value) })),
+    all(env, 'SELECT p.stock_id, p.value FROM prices p JOIN (SELECT stock_id, MAX(date) d FROM prices WHERE date < ? GROUP BY stock_id) m ON m.stock_id = p.stock_id AND m.d = p.date', [from], (r) => ({ id: Number(r.stock_id), value: Number(r.value) })),
+  ]);
   // 일정은 증시 일정(econ_events)에서: 날짜마다 줄로 모음. 일정만 있는 날도 달력에 나오게
   const sched = new Map<string, string[]>();
   for (const e of evs) sched.set(e.date, [...(sched.get(e.date) ?? []), e.title]);
   const journals = js.map((x) => ({ ...x, schedule: (sched.get(x.date) ?? []).join('\n') }));
   for (const [date, list] of sched) if (!js.some((x) => x.date === date)) journals.push({ date, mood: '', hasNote: false, schedule: list.join('\n') });
-  return { today: t, month, indices: idx, values: vals, prev, trades, journals };
+  return { today: t, month, indices: idx, values: vals, prev, trades, journals, stocks, stockValues: sVals, stockPrev: sPrev };
 }
 
 /** 달력에서 일정만 적기 (그날 일지의 다른 칸은 그대로) */

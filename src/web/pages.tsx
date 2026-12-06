@@ -17,6 +17,16 @@ export const md = (d: string | null | undefined, wk = true) => {
 };
 const fmt = (n: number, d = 2) => n.toLocaleString('ko-KR', { maximumFractionDigits: d });
 const won = (n: number) => Math.round(n).toLocaleString('ko-KR');
+type Cur = 'KRW' | 'USD';
+const usd = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+/** 금액: 국내 = 1,234원 · 해외 = $1,234.00 */
+const money = (n: number, c: Cur) => (c === 'USD' ? usd(n) : `${won(n)}원`);
+/** 1주 가격: 국내 = 1,234 · 해외 = $1,234.00 */
+const px = (n: number, c: Cur) => (c === 'USD' ? usd(n) : fmt(n));
+const CUR_NAME: Record<Cur, string> = { KRW: '국내 · 원', USD: '해외 · 달러' };
+/** 종목 값을 저절로 불러올 수 있는지 (서버 yahooTickers와 같은 규칙) */
+const canAuto = (s: { name: string; link: string; currency: Cur; ticker: string }) =>
+  s.currency === 'USD' ? /^[A-Z][A-Z0-9.\-]{0,9}$/.test((s.ticker || s.name).trim().toUpperCase()) : /^\d[0-9A-Z]{5}(\.(KS|KQ))?$/i.test(s.ticker.trim()) || /(?:code=|\/item\/|\/stock\/|\/etf\/)\d[0-9A-Z]{5}/.test(s.link);
 const todayKST = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 const addDay = (d: string, k: number) => {
   const t = new Date(`${d}T00:00:00Z`);
@@ -37,11 +47,60 @@ const DIR: Record<string, string> = { up: '상승', down: '하락', flat: '보�
 const MOOD: Record<string, string> = { fear: '공포', anxious: '불안', neutral: '중립', hope: '기대', greed: '탐욕' };
 const MOODS = ['fear', 'anxious', 'neutral', 'hope', 'greed'];
 
-interface Trade { id: number; date: string; stockId: number; name: string; side: 'buy' | 'sell'; qty: number; price: number; expect: string; actual: string; reason: string; mood: string }
+interface Trade { id: number; date: string; stockId: number; name: string; currency: Cur; side: 'buy' | 'sell'; qty: number; price: number; expect: string; actual: string; reason: string; mood: string }
 type Review = { week: string; end: string; holdNote: string; judge: string; mood: string; feedback: string; buys: number; sells: number; hit: number; checked: number };
-interface Day { date: string; week: string; journal: { schedule: string; plan: string; mood: string; moodNote: string; thought: string } | null; trades: Trade[]; scenario: string; scenarioUp?: string; scenarioDown?: string; review?: Review; indices: { id: number; name: string; link: string; value: number | null; prev: number | null }[]; stocks: { id: number; name: string; link: string; price: number | null }[]; weekEvents?: { date: string; title: string }[]; notice?: Notice | null }
+interface Day { date: string; week: string; journal: { schedule: string; plan: string; mood: string; moodNote: string; thought: string } | null; trades: Trade[]; scenario: string; scenarioUp?: string; scenarioDown?: string; review?: Review; indices: { id: number; name: string; link: string; value: number | null; prev: number | null; prevDate: string | null }[]; stocks: { id: number; name: string; link: string; currency: Cur; ticker: string; price: number | null; auto: boolean }[]; weekEvents?: { date: string; title: string }[]; notice?: Notice | null }
 type Notice = { title: string; start: string; end: string; allowed: string; banned: string; memo: string };
-interface Account { today: string; deposit: number; cash: number; stockValue: number; total: number; started: boolean; stocks: { id: number; name: string; link: string; qty: number; avg: number; cost: number; first: string | null; realized: number; last: { date: string; value: number } | null; value: number }[]; cashMoves: { id: number; date: string; amount: number; memo: string }[] }
+type Pocket = { deposit: number; cash: number; stockValue: number; total: number };
+type HeldStock = { id: number; name: string; link: string; currency: Cur; ticker: string; qty: number; avg: number; cost: number; first: string | null; realized: number; last: { date: string; value: number } | null; value: number; stop: Stop | null; watchFrom: string | null; watch: { from: string | null; base: { date: string; value: number } | null; traded: boolean } | null };
+type Stop = { price: number; stage: 'base' | 'even' | 'trail' | 'manual'; high: number | null; hit: boolean };
+type StopRule = { enabled: boolean; loss: number; even: number; trailFrom: number; trailGap: number };
+/** 계좌: 국내(원) · 해외(달러) 따로. all = 원으로 바꾼 전체 (해외를 쓰는데 원/달러 값이 없으면 null) */
+interface Account { today: string; krw: Pocket; usd: Pocket; usesUSD: boolean; fx: { value: number; date: string } | null; all: { deposit: number; total: number } | null; started: boolean; stocks: HeldStock[]; cashMoves: { id: number; date: string; amount: number; memo: string; currency: Cur }[]; stopRule: StopRule; bench: { KRW: Bench | null; USD: Bench | null; usdName: string } }
+type Bench = { name: string; base: { date: string; value: number }; now: { date: string; value: number } };
+const pocketOf = (a: Account, c: Cur) => (c === 'USD' ? a.usd : a.krw);
+/** 손절선 단계 글자 */
+const stageText = (st: Stop, r: StopRule, c: Cur) =>
+  st.stage === 'manual' ? '직접 적음' : st.stage === 'even' ? `산 가격으로 올림 (+${r.even}% 넘음)` : st.stage === 'trail' ? `따라 올리는 중 · 최고 ${px(st.high ?? 0, c)}` : `기본 −${r.loss}%`;
+
+/** 내 계좌 수익률 − 같은 기간 지수 수익률 (%p) */
+const benchGap = (pk: Pocket, b: Bench) => ((pk.total - pk.deposit) / pk.deposit - (b.now.value - b.base.value) / b.base.value) * 100;
+function Gap({ v }: { v: number }) {
+  const r = Math.round(v * 100) / 100;
+  return <span className={r > 0 ? 'up' : r < 0 ? 'down' : 'muted'}>{r > 0 ? '+' : r < 0 ? '−' : '±'}{Math.abs(r).toFixed(2)}%p</span>;
+}
+/** 계좌 한 줄 옆 '코스피 대비 +3.10%p' */
+function BenchMini({ a, c }: { a: Account; c: Cur }) {
+  const b = a.bench?.[c];
+  const pk = pocketOf(a, c);
+  if (!b || !pk.deposit) return null;
+  return <span className="bench-mini">{b.name} 대비 <Gap v={benchGap(pk, b)} /></span>;
+}
+/** 보유 종목 계좌 칸 아래 '같은 기간 코스피 ▲1.10% · 코스피 대비 +3.10%p' */
+function BenchLine({ a, c }: { a: Account; c: Cur }) {
+  const b = a.bench?.[c];
+  const pk = pocketOf(a, c);
+  if (!b || !pk.deposit) return null;
+  return (
+    <div className="bench-line">
+      <span>같은 기간 {b.name} <b><Chg now={b.now.value} before={b.base.value} /></b></span>
+      <span>{b.name} 대비 <b><Gap v={benchGap(pk, b)} /></b></span>
+      <span className="small">{fmt(b.base.value)} ({md(b.base.date, false)}) → {fmt(b.now.value)} ({md(b.now.date, false)})</span>
+    </div>
+  );
+}
+
+/** 누적 수익률 한 줄: 해외를 안 쓰면 예전 그대로, 쓰면 전체 · 국내 · 해외 */
+function AccLine({ a, withTotal = true }: { a: Account; withTotal?: boolean }) {
+  if (!a.usesUSD) return <span>{withTotal && <>총 <b>{won(a.krw.total)}원</b> · </>}<Chg now={a.krw.total} before={a.krw.deposit} /> 누적 <BenchMini a={a} c="KRW" /></span>;
+  return (
+    <span className="acct">
+      {a.all ? <span>전체 {withTotal && <b>{won(a.all.total)}원</b>} <b><Chg now={a.all.total} before={a.all.deposit} /></b></span> : <span title="시장 달력에 원/달러 값을 적으면 전체가 나와요">전체 —</span>}
+      {a.krw.deposit !== 0 && <span>국내 <b><Chg now={a.krw.total} before={a.krw.deposit} /></b> <BenchMini a={a} c="KRW" /></span>}
+      <span>해외 <b><Chg now={a.usd.total} before={a.usd.deposit} /></b> <BenchMini a={a} c="USD" /></span>
+    </span>
+  );
+}
 
 function Pills({ value, set, opts, labels }: { value: string; set: (v: string) => void; opts: string[]; labels: Record<string, string> }) {
   return (
@@ -54,6 +113,17 @@ function Pills({ value, set, opts, labels }: { value: string; set: (v: string) =
 }
 
 // ---------- 일지 ----------
+/** 이번 주 전체 일정: 이보다 많으면 '더 보기'로 펼침 */
+const WK_MAX = 3;
+/** 접혀 있을 땐 오늘부터 앞으로의 일정 WK_MAX개(남은 게 없으면 마지막 WK_MAX개), 펼치면 전부 — k는 원래 순서(같은 날 날짜 숨김용) */
+function wkShow<T extends { date: string }>(evs: T[], today: string, all: boolean) {
+  const list = evs.map((e, k) => ({ e, k }));
+  if (all || evs.length <= WK_MAX) return list;
+  const from = evs.findIndex((e) => e.date >= today);
+  const start = from < 0 ? evs.length - WK_MAX : Math.min(from, evs.length - WK_MAX);
+  return list.slice(start, start + WK_MAX);
+}
+
 export function JournalPage({ date, toast }: { date: string | null; toast: Toast }) {
   const [d, setD] = useState<Day | null>(null);
   const [acc, setAcc] = useState<Account | null>(null);
@@ -62,6 +132,8 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
   const [pv, setPv] = useState<Record<number, string>>({});
   const [saved, setSaved] = useState('');
   const [tradeOpen, setTradeOpen] = useState<Trade | 'new' | null>(null);
+  const [wkAll, setWkAll] = useState(false);
+  const [scEdit, setScEdit] = useState(false);
   const day = date ?? todayKST();
   const load = () =>
     Promise.all([mi<Day>(`/journal?date=${day}`), mi<Account>('/account')])
@@ -78,8 +150,12 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
       })
       .catch((e) => toast(e.message, true));
   useEffect(() => void load(), [day]);
+  // 가진 종목 종가 저절로 불러오기 (한 시간에 한 번) — 새 값이 들어왔고 적던 게 없으면 다시 불러옴
+  const dirtyRef = useRef(false);
+  useEffect(() => void mi<{ added: number }>('/prices/auto').then((r) => { if (r.added && !dirtyRef.current) void load(); }).catch(() => {}), []);
   if (!d || !acc) return <div className="loading">불러오는 중…</div>;
   const dirty = saved !== JSON.stringify([f, iv, pv]);
+  dirtyRef.current = dirty;
   const save = async () => {
     try {
       const { rvHold, rvJudge, rvMood, rvFeedback, ...jf } = f;
@@ -91,6 +167,33 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
     }
   };
   const held = acc.stocks.filter((s) => s.qty > 0 || d.stocks.some((x) => x.id === s.id));
+  const dropStock = async (s: HeldStock) => {
+    if (!confirm(`${s.name}을(를) 관심 종목에서 뺄까요? (설정 › 종목에서 같은 이름으로 다시 넣으면 돌아와요)`)) return;
+    try {
+      await mi('/stock/hide', { id: s.id });
+      setAcc(await mi<Account>('/account'));
+      setD({ ...d, stocks: d.stocks.filter((x) => x.id !== s.id) });
+      const { [s.id]: _drop, ...rest } = pv;
+      setPv(rest);
+      setSaved((v) => { try { const [a, b, c] = JSON.parse(v); delete c[s.id]; return JSON.stringify([a, b, c]); } catch { return v; } });
+      toast(`${s.name}을(를) 뺐어요`);
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
+  };
+  const askCode = async (s: HeldStock) => {
+    const t = prompt(s.currency === 'USD' ? `${s.name} 티커 (예: SPY)` : `${s.name} 종목코드 6자리 (네이버 증권에 나오는 숫자 · 예: KODEX 200 = 069500)`, s.ticker);
+    if (t === null || !t.trim()) return;
+    try {
+      await mi('/stock', { id: s.id, name: s.name, link: s.link, ticker: t });
+      await mi('/prices/auto').catch(() => {});
+      if (dirty) setAcc(await mi<Account>('/account'));
+      else await load();
+      toast(`${s.name} 코드를 적었어요. 장이 끝난 날의 종가가 저절로 채워져요`);
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
+  };
   const go = (k: number) => (location.hash = `${H}/?date=${addDay(day, k)}`);
   return (
     <div className="journal">
@@ -106,18 +209,50 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
         <button className="btn small" onClick={() => go(1)}>▶</button>
         {day !== todayKST() && <a className="btn small" href={`${H}/`}>오늘</a>}
         <span className="spacer" />
-        <span className="muted small">총 {won(acc.total)}원 · <Chg now={acc.total} before={acc.deposit} /> 누적</span>
+        <span className="muted small"><AccLine a={acc} /></span>
         <a className="btn small" href={`${H}/cafe?date=${day}`}>카페 이미지</a>
       </div>
       <NoticeBox key={day} n0={d.notice ?? null} toast={toast} />
+      {acc.stocks.some((s) => s.stop?.hit) && (
+        <div className="stop-alert">
+          <b>손절선에 닿았어요</b>
+          {acc.stocks.filter((s) => s.stop?.hit).map((s) => (
+            <span key={s.id}>{s.name} · 종가 {money(s.last!.value, s.currency)} ≤ 손절선 {money(s.stop!.price, s.currency)} <span className="muted small">({md(s.last!.date, false)})</span></span>
+          ))}
+          <span className="muted small">규칙대로 팔지 정해서 매매를 적어 주세요</span>
+        </div>
+      )}
 
       <section className="card scen">
-        <div className="lab">이번 주 시나리오 <span className="muted small">{md(d.week, false)} 주 · 이벤트별로 오르면/내리면 어떻게 될지</span></div>
-        {f.scenario && <textarea className="text" rows={1} placeholder="이번 주 전체 흐름 (한 줄)" value={f.scenario} onChange={(e) => setF({ ...f, scenario: e.target.value })} style={{ marginBottom: 10 }} />}
-        <div className="sc2">
-          <label><span className="up">▲ 오를 때</span><textarea className="text" rows={2} placeholder="예: 고용지표 좋으면 반도체·로봇 순환매 이어짐" value={f.scenarioUp} onChange={(e) => setF({ ...f, scenarioUp: e.target.value })} /></label>
-          <label><span className="down">▼ 내릴 때</span><textarea className="text" rows={2} placeholder="예: 금리 우려 커지면 성장주 조정, 현금 비중 늘리기" value={f.scenarioDown} onChange={(e) => setF({ ...f, scenarioDown: e.target.value })} /></label>
-        </div>
+        {(() => {
+          const saved = !!(d.scenario || d.scenarioUp || d.scenarioDown);
+          const read = saved && !scEdit;
+          return (
+            <>
+              <div className="lab sc-head">
+                <span>이번 주 시나리오 <span className="muted small">{md(d.week, false)} 주 · 이벤트별로 오르면/내리면 어떻게 될지</span></span>
+                {read && <button type="button" className="btn small" onClick={() => setScEdit(true)}>고치기</button>}
+              </div>
+              {read ? (
+                <div className="sc-read">
+                  {f.scenario && <p className="sc-all">{f.scenario}</p>}
+                  <div className="sc2">
+                    <p><span className="up">▲ 오를 때</span>{f.scenarioUp || <span className="muted">—</span>}</p>
+                    <p><span className="down">▼ 내릴 때</span>{f.scenarioDown || <span className="muted">—</span>}</p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {f.scenario && <textarea className="text" rows={1} placeholder="이번 주 전체 흐름 (한 줄)" value={f.scenario} onChange={(e) => setF({ ...f, scenario: e.target.value })} style={{ marginBottom: 10 }} />}
+                  <div className="sc2">
+                    <label><span className="up">▲ 오를 때</span><textarea className="text" rows={2} placeholder="예: 고용지표 좋으면 반도체·로봇 순환매 이어짐" value={f.scenarioUp} onChange={(e) => setF({ ...f, scenarioUp: e.target.value })} /></label>
+                    <label><span className="down">▼ 내릴 때</span><textarea className="text" rows={2} placeholder="예: 금리 우려 커지면 성장주 조정, 현금 비중 늘리기" value={f.scenarioDown} onChange={(e) => setF({ ...f, scenarioDown: e.target.value })} /></label>
+                  </div>
+                </>
+              )}
+            </>
+          );
+        })()}
       </section>
 
       <div className="g2">
@@ -126,13 +261,16 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
           <textarea className="text sched" rows={1} placeholder="예: 미국 CPI 발표 (밤 9:30)" value={f.schedule} onChange={(e) => setF({ ...f, schedule: e.target.value })} />
           {!!d.weekEvents?.length && (
             <div className="wk-ev">
-              <div className="wk-ev-h">이번 주 전체 일정</div>
-              {d.weekEvents.map((e, k) => (
-                <a key={k} href={`#/?date=${e.date}`} className={`wk-ev-r ${e.date === d.date ? 'on' : ''} ${e.date < d.date ? 'past' : ''}`}>
-                  <span className="wk-ev-d">{k > 0 && d.weekEvents![k - 1].date === e.date ? '' : md(e.date)}</span>
+              <div className="wk-ev-h">이번 주 전체 일정<a className="wk-ev-cal" href={`${H}/calendar`}>달력에서 보기 →</a></div>
+              {wkShow(d.weekEvents, d.date, wkAll).map(({ e, k }) => (
+                <div key={k} className={`wk-ev-r ${e.date === d.date ? 'on' : ''} ${e.date < d.date ? 'past' : ''}`}>
+                  <span className="wk-ev-d">{k > 0 && d.weekEvents![k - 1].date === e.date && (wkAll || d.weekEvents!.length <= WK_MAX || wkShow(d.weekEvents!, d.date, false)[0].k !== k) ? '' : md(e.date)}</span>
                   <span>{e.title}</span>
-                </a>
+                </div>
               ))}
+              {d.weekEvents.length > WK_MAX && (
+                <button type="button" className="wk-ev-more" onClick={() => setWkAll(!wkAll)}>{wkAll ? '접기 ▲' : `전체 ${d.weekEvents.length}개 보기 ▼`}</button>
+              )}
             </div>
           )}
         </section>
@@ -150,8 +288,8 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
           {d.indices.map((i) => (
             <label key={i.id} className="ib">
               <a href={naver(i)} target="_blank" rel="noreferrer" title="네이버 증권에서 보기">{i.name}</a>
-              <input className="text" inputMode="decimal" placeholder="—" value={iv[i.id] ?? ''} onChange={(e) => setIv({ ...iv, [i.id]: e.target.value })} />
-              {iv[i.id] && Number(iv[i.id].replace(/,/g, '')) ? <Chg now={Number(iv[i.id].replace(/,/g, ''))} before={i.prev} /> : <span className="muted small">&nbsp;</span>}
+              <input className="text" inputMode="decimal" placeholder={i.prev != null ? fmt(i.prev) : '—'} value={iv[i.id] ?? ''} onChange={(e) => setIv({ ...iv, [i.id]: e.target.value })} />
+              {iv[i.id] && Number(iv[i.id].replace(/,/g, '')) ? <Chg now={Number(iv[i.id].replace(/,/g, ''))} before={i.prev} /> : <span className="muted small">{i.prevDate ? `${md(i.prevDate, false)} 값` : '\u00a0'}</span>}
             </label>
           ))}
         </div>
@@ -166,33 +304,53 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
         {d.trades.length === 0 ? (
           <p className="muted small">오늘 매매가 없으면 비워 두세요 (관망).</p>
         ) : (
-          <table className="tbl">
-            <thead><tr><th>종목</th><th>예상</th><th>실제</th><th>대응</th><th className="r">수량</th><th className="r">가격</th><th className="r">금액</th><th>사유</th><th>심리</th></tr></thead>
-            <tbody>
-              {d.trades.map((t) => (
-                <tr key={t.id} onClick={() => setTradeOpen(t)} className="click">
-                  <td><b>{t.name}</b></td>
-                  <td>{t.expect && <span className={`pill on ${t.expect}`}>{DIR[t.expect]}</span>}</td>
-                  <td>{t.actual && <span className={`pill on ${t.actual}`}>{DIR[t.actual]}</span>}</td>
-                  <td><span className={`pill on ${t.side}`}>{t.side === 'buy' ? '매수' : '매도'}</span></td>
-                  <td className="r">{fmt(t.qty)}</td>
-                  <td className="r">{fmt(t.price)}</td>
-                  <td className="r">{won(t.qty * t.price)}</td>
-                  <td className="muted">{t.reason}</td>
-                  <td>{t.mood && <span className={`pill on ${t.mood}`}>{MOOD[t.mood]}</span>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          (['KRW', 'USD'] as const).map((c) => {
+            const ts = d.trades.filter((t) => t.currency === c);
+            if (!ts.length) return null;
+            return (
+              <div key={c}>
+                {acc.usesUSD && <div className="cur-sub">{c === 'USD' ? '해외' : '국내'} <span className="muted small">· {c === 'USD' ? '달러' : '원'}</span></div>}
+                <table className={`tbl${acc.usesUSD ? ' fixed' : ''}`}>
+                  {acc.usesUSD && <colgroup>{[16, 8, 8, 8, 8, 11, 13, 20, 8].map((w, i) => <col key={i} style={{ width: `${w}%` }} />)}</colgroup>}
+                  <thead><tr><th>종목</th><th>예상</th><th>실제</th><th>대응</th><th className="r">수량</th><th className="r">가격</th><th className="r">금액</th><th>사유</th><th>심리</th></tr></thead>
+                  <tbody>
+                    {ts.map((t) => (
+                      <tr key={t.id} onClick={() => setTradeOpen(t)} className="click">
+                        <td><b>{t.name}</b></td>
+                        <td>{t.expect && <span className={`pill on ${t.expect}`}>{DIR[t.expect]}</span>}</td>
+                        <td>{t.actual && <span className={`pill on ${t.actual}`}>{DIR[t.actual]}</span>}</td>
+                        <td><span className={`pill on ${t.side}`}>{t.side === 'buy' ? '매수' : '매도'}</span></td>
+                        <td className="r">{fmt(t.qty)}</td>
+                        <td className="r nw">{px(t.price, c)}</td>
+                        <td className="r nw">{money(t.qty * t.price, c)}</td>
+                        <td className="muted">{t.reason}</td>
+                        <td>{t.mood && <span className={`pill on ${t.mood}`}>{MOOD[t.mood]}</span>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })
         )}
         {d.stocks.length > 0 && (
           <div className="pricebox">
-            <div className="lab">보유·관심 종목 오늘 값 <span className="muted small">(선택 · 수익률 계산에 써요)</span></div>
+            <div className="lab">보유·관심 종목 오늘 값 <span className="muted small">(코드를 적은 종목은 장이 끝난 뒤 저절로 채워져요 · 직접 적어도 돼요)</span></div>
+            {held.some((s) => s.qty > 0 && !canAuto(s)) && (
+              <div className="code-ask">
+                <span>종가를 저절로 불러오려면 <b>종목코드</b>를 한 번 적어 주세요 <span className="muted small">(국내 6자리 · 해외 티커)</span></span>
+                {held.filter((s) => s.qty > 0 && !canAuto(s)).map((s) => (
+                  <button key={s.id} className="btn small" onClick={() => void askCode(s)}>{s.name} 코드 적기</button>
+                ))}
+              </div>
+            )}
             <div className="idx">
               {held.map((s) => (
                 <label key={s.id} className="ib">
+                  {s.qty === 0 && <button className="ib-x" title="관심 종목에서 빼기" onClick={(e) => { e.preventDefault(); void dropStock(s); }}>×</button>}
                   <a href={naver(s)} target="_blank" rel="noreferrer" title="네이버 증권에서 보기">{s.name}</a>
-                  <input className="text" inputMode="decimal" placeholder="현재가" value={pv[s.id] ?? ''} onChange={(e) => setPv({ ...pv, [s.id]: e.target.value })} />
+                  <input className="text" inputMode="decimal" placeholder={s.currency === 'USD' ? '$ 현재가' : '현재가'} value={pv[s.id] ?? ''} onChange={(e) => setPv({ ...pv, [s.id]: e.target.value })} />
+                  {d.stocks.find((x) => x.id === s.id)?.auto && String(d.stocks.find((x) => x.id === s.id)?.price ?? '') === (pv[s.id] ?? '') && <span className="muted small" title="장 끝난 값을 저절로 불러왔어요">자동</span>}
                   {s.qty > 0 && pv[s.id] ? <Chg now={Number(String(pv[s.id]).replace(/,/g, ''))} before={s.avg} /> : <span className="muted small">{s.qty > 0 ? `${fmt(s.qty)}주` : '관심'}</span>}
                 </label>
               ))}
@@ -220,7 +378,7 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
           <div className="wr-st">
             <span>이번 주 매매 <b>매수 {d.review.buys} · 매도 {d.review.sells}</b></span>
             <span>예상 맞힌 비율 <b>{d.review.checked ? `${d.review.hit} / ${d.review.checked}` : '—'}</b></span>
-            <span>누적 수익률 <b><Chg now={acc.total} before={acc.deposit} /></b></span>
+            <span>누적 수익률 <AccLine a={acc} withTotal={false} /></span>
           </div>
           <div className="wr-2">
             <div>
@@ -246,7 +404,7 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
   );
 }
 
-function TradeForm({ date, trade, stocks, close, saved, toast }: { date: string; trade: Trade | null; stocks: { id: number; name: string }[]; close: () => void; saved: () => void; toast: Toast }) {
+function TradeForm({ date, trade, stocks, close, saved, toast }: { date: string; trade: Trade | null; stocks: { id: number; name: string; currency: Cur }[]; close: () => void; saved: () => void; toast: Toast }) {
   const [f, setF] = useState({
     date: trade?.date ?? date,
     name: trade?.name ?? '',
@@ -258,9 +416,13 @@ function TradeForm({ date, trade, stocks, close, saved, toast }: { date: string;
     reason: trade?.reason ?? '',
     mood: trade?.mood ?? '',
   });
+  // 이미 있는 종목은 그 종목 계좌로, 처음 적는 종목만 국내·해외 고르기 (영어 티커 모양이면 해외로 먼저 골라 둠)
+  const known = stocks.find((s) => s.name === f.name.trim());
+  const [pick, setPick] = useState<Cur | null>(null);
+  const curNow: Cur = known?.currency ?? pick ?? (/^[A-Z]{1,5}$/.test(f.name.trim()) ? 'USD' : 'KRW');
   const save = async () => {
     try {
-      await mi('/trade', { ...f, id: trade?.id });
+      await mi('/trade', { ...f, id: trade?.id, currency: curNow });
       toast('매매를 적었어요');
       saved();
     } catch (e) {
@@ -281,9 +443,13 @@ function TradeForm({ date, trade, stocks, close, saved, toast }: { date: string;
           <label>실제<Pills value={f.actual} set={(v) => setF({ ...f, actual: v })} opts={['up', 'down', 'flat']} labels={DIR} /></label>
           <label>심리<Pills value={f.mood} set={(v) => setF({ ...f, mood: v })} opts={MOODS} labels={MOOD} /></label>
           <label>수량<input className="text" inputMode="decimal" value={f.qty} onChange={(e) => setF({ ...f, qty: e.target.value })} placeholder="몇 주" /></label>
-          <label>가격<input className="text" inputMode="decimal" value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} placeholder="1주 가격" /></label>
+          <label>가격{curNow === 'USD' ? ' ($)' : ''}<input className="text" inputMode="decimal" value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} placeholder={curNow === 'USD' ? '1주 가격 (달러)' : '1주 가격'} /></label>
+          {f.name.trim() && !known && (
+            <label>계좌<span className="seg">{(['KRW', 'USD'] as const).map((c) => <button key={c} type="button" className={curNow === c ? 'on' : ''} onClick={() => setPick(c)}>{CUR_NAME[c]}</button>)}</span></label>
+          )}
         </div>
-        {amt > 0 && <p className="muted small">금액 {won(amt)}</p>}
+        {f.name.trim() && known && <p className="muted small" style={{ margin: '4px 0 0' }}>{CUR_NAME[known.currency]} 계좌 종목</p>}
+        {amt > 0 && <p className="muted small">금액 {money(amt, curNow)}</p>}
         <label className="blk">사유<textarea className="text" rows={3} value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} placeholder="왜 샀는지 · 팔았는지" /></label>
         <div className="row" style={{ marginTop: 10 }}>
           {trade && <button className="btn ghost small" onClick={() => confirm('이 매매를 지울까요?') && mi('/trade/delete', { id: trade.id }).then(saved)}>지우기</button>}
@@ -420,49 +586,182 @@ function NoticeSettings({ toast, inline, onDone, onCancel }: { toast: Toast; inl
 export function HoldingsPage({ toast }: { toast: Toast }) {
   const [a, setA] = useState<Account | null>(null);
   const [sel, setSel] = useState<number | null>(null);
-  const [det, setDet] = useState<{ stock: { name: string; link: string }; prices: { date: string; value: number }[]; trades: Trade[] } | null>(null);
+  const [det, setDet] = useState<{ stock: { name: string; link: string; currency: Cur }; prices: { date: string; value: number }[]; trades: Trade[] } | null>(null);
+  const [wf, setWf] = useState<{ name: string; currency: Cur; ticker: string } | null>(null);
   useEffect(() => void mi<Account>('/account').then(setA).catch((e) => toast(e.message, true)), []);
   useEffect(() => {
     if (sel) mi<typeof det>(`/stock?id=${sel}`).then(setDet);
   }, [sel]);
   if (!a) return <div className="loading">불러오는 중…</div>;
   const held = a.stocks.filter((s) => s.qty > 0);
+  // 관심 종목: 지금 안 가진 종목 중 산 적 없거나 관심으로 다시 넣은 것 (다 판 종목은 빼고)
+  const watch = a.stocks.filter((s) => s.qty === 0 && s.watch && (!s.watch.traded || s.watchFrom));
+  const addWatch = async () => {
+    if (!wf?.name.trim()) return toast('종목 이름을 적어 주세요', true);
+    try {
+      await mi('/watch', wf);
+      setWf(null);
+      await mi('/prices/auto').catch(() => {});
+      setA(await mi<Account>('/account'));
+      toast('관심 종목에 넣었어요');
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
+  };
+  const renameStock = async (s: HeldStock) => {
+    const n = prompt('새 이름 (매매·종가 기록은 그대로 따라가요)', s.name)?.trim();
+    if (!n || n === s.name) return;
+    try {
+      await mi('/stock', { id: s.id, name: n, link: s.link });
+      setA(await mi<Account>('/account'));
+      toast('이름을 바꿨어요');
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
+  };
+  const dropWatch = async (s: HeldStock) => {
+    if (!confirm(`${s.name}을(를) 관심 종목에서 뺄까요?`)) return;
+    await mi('/stock/hide', { id: s.id });
+    setA(await mi<Account>('/account'));
+  };
+  const showStop = a.stopRule.enabled || held.some((s) => s.stop?.stage === 'manual');
+  const editStop = async (s: HeldStock) => {
+    const v = prompt(`${s.name} 손절가 직접 적기 (${s.currency === 'USD' ? '달러' : '원'} · 비우면 손절 규칙대로)`, s.stop?.stage === 'manual' ? String(s.stop.price) : '');
+    if (v === null) return;
+    try {
+      await mi('/stock/stop', { id: s.id, price: v });
+      setA(await mi<Account>('/account'));
+      toast(v.trim() ? '손절가를 적었어요' : '손절 규칙대로 돌아갔어요');
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
+  };
+  const pocketTiles = (c: Cur) => {
+    const pk = pocketOf(a, c);
+    return (
+      <div className="tiles t3">
+        <div className="tile"><small>평가금액</small><b>{money(pk.total, c)}</b></div>
+        <div className="tile"><small>수익률</small><b><Chg now={pk.total} before={pk.deposit} /></b></div>
+        <div className="tile"><small>현금</small><b>{money(pk.cash, c)}</b></div>
+      </div>
+    );
+  };
+  const holdTable = (c: Cur) => {
+    const rows = held.filter((s) => s.currency === c);
+    const pk = pocketOf(a, c);
+    if (!rows.length) return <p className="muted small">{a.usesUSD ? `${c === 'USD' ? '해외' : '국내'} 종목은 아직 없어요.` : '아직 보유 종목이 없어요. 일지에서 매매를 적어 보세요.'}</p>;
+    const cost = rows.reduce((n, s) => n + s.cost, 0);
+    const value = rows.reduce((n, s) => n + s.value, 0);
+    return (
+      <table className={`tbl${a.usesUSD ? ' fixed' : ''}`}>
+        {a.usesUSD && <colgroup>{(showStop ? [13, 7, 10, 10, 11, 11, 8, 13, 9, 8] : [15, 9, 11, 11, 12, 12, 9, 11, 10]).map((w, i) => <col key={i} style={{ width: `${w}%` }} />)}</colgroup>}
+        <thead><tr><th>종목</th><th className="r">보유 수량</th><th className="r">평균 매수가</th><th className="r">현재가</th><th className="r">매수 금액</th><th className="r">평가금액</th><th className="r">수익률</th>{showStop && <th className="r">손절선</th>}<th>비중</th><th>처음 산 날</th></tr></thead>
+        <tbody>
+          {rows.map((s) => {
+            const w = pk.total ? (s.value / pk.total) * 100 : 0;
+            return (
+              <tr key={s.id} className={`click ${sel === s.id ? 'sel' : ''}`} onClick={() => setSel(s.id)}>
+                <td><b>{s.name}</b>{s.stop?.hit && <span className="stop-pill">손절선 닿음</span>}</td>
+                <td className="r">{fmt(s.qty)}</td>
+                <td className="r nw">{px(s.avg, c)}</td>
+                <td className="r nw">{s.last ? px(s.last.value, c) : '—'}{s.last && <div className="muted small">{md(s.last.date, false)}</div>}</td>
+                <td className="r nw">{money(s.cost, c)}</td>
+                <td className="r nw">{money(s.value, c)}</td>
+                <td className="r">{s.last ? <Chg now={s.last.value} before={s.avg} /> : '—'}</td>
+                {showStop && (
+                  <td className="r stop-cell" onClick={(e) => e.stopPropagation()}>
+                    {s.stop ? <span className="nw">{px(s.stop.price, c)}</span> : '—'}
+                    <button className="stop-edit" title="손절가 직접 적기" onClick={() => void editStop(s)}>✎</button>
+                    {s.stop && <span className={`stop-st ${s.stop.hit ? 'hit' : ''}`}>{s.stop.hit ? '종가가 손절선 아래' : stageText(s.stop, a.stopRule, c)}</span>}
+                  </td>
+                )}
+                <td className="nw"><span className="bar"><i style={{ width: `${Math.min(100, w)}%` }} /></span> {w.toFixed(0)}%</td>
+                <td className="muted">{md(s.first, false)}</td>
+              </tr>
+            );
+          })}
+          <tr className="sum"><td>합계</td><td /><td /><td /><td className="r nw">{money(cost, c)}</td><td className="r nw">{money(value, c)}</td><td className="r"><Chg now={value} before={cost} /></td>{showStop && <td />}<td /><td /></tr>
+        </tbody>
+      </table>
+    );
+  };
   return (
     <>
-      <section className="card">
-        <div className="lab">지금 내 계좌 · 넣은 돈 {won(a.deposit)}원</div>
-        <div className="tiles">
-          <div className="tile"><small>평가금액</small><b>{won(a.total)}</b></div>
-          <div className="tile"><small>수익률</small><b><Chg now={a.total} before={a.deposit} /></b></div>
-          <div className="tile"><small>현금</small><b>{won(a.cash)}</b></div>
-          <div className="tile"><small>보유 종목</small><b>{held.length}개</b></div>
-        </div>
-      </section>
+      {!a.usesUSD ? (
+        <section className="card">
+          <div className="lab">지금 내 계좌 · 넣은 돈 {won(a.krw.deposit)}원</div>
+          <div className="tiles">
+            <div className="tile"><small>평가금액</small><b>{won(a.krw.total)}</b></div>
+            <div className="tile"><small>수익률</small><b><Chg now={a.krw.total} before={a.krw.deposit} /></b></div>
+            <div className="tile"><small>현금</small><b>{won(a.krw.cash)}</b></div>
+            <div className="tile"><small>보유 종목</small><b>{held.length}개</b></div>
+          </div>
+          <BenchLine a={a} c="KRW" />
+        </section>
+      ) : (
+        <section className="card">
+          <div className="acc-all">
+            <span className="muted small">전체 (원으로 바꾸면)</span>
+            {a.all ? (
+              <>
+                <b className="big">{won(a.all.total)}원</b>
+                <span>수익률 <b><Chg now={a.all.total} before={a.all.deposit} /></b></span>
+                <span className="muted small">원/달러 {won(a.fx!.value)}원 기준 ({md(a.fx!.date, false)} 시장 달력 값)</span>
+              </>
+            ) : <span className="muted small">이슈브리핑 › 시장 달력에 원/달러 값을 적으면 두 계좌를 합친 전체가 나와요.</span>}
+          </div>
+          <div className="acc2">
+            {(['KRW', 'USD'] as const).map((c) => (
+              <div key={c}>
+                <div className="code">{c}</div>
+                <h4>{c === 'USD' ? '해외' : '국내'} 계좌 <span className="muted small">· 넣은 돈 {money(pocketOf(a, c).deposit, c)}</span></h4>
+                {pocketTiles(c)}
+                <BenchLine a={a} c={c} />
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
       <section className="card">
         <div className="lab">보유 종목 <span className="muted small">산 것 전체 · 팔면 자동으로 빠져요 · 종목을 누르면 매매 이력</span></div>
-        {held.length === 0 ? (
-          <p className="muted">아직 보유 종목이 없어요. 일지에서 매매를 적어 보세요.</p>
+        {!a.usesUSD ? holdTable('KRW') : (['KRW', 'USD'] as const).map((c) => (
+          <div key={c}>
+            <div className="cur-sub">{c === 'USD' ? '해외 종목' : '국내 종목'} <span className="muted small">· {c === 'USD' ? '달러' : '원'}</span></div>
+            {holdTable(c)}
+          </div>
+        ))}
+      </section>
+      <section className="card">
+        <div className="row">
+          <div className="lab" style={{ margin: 0 }}>관심 종목 <span className="muted small">사지 않고 지켜보는 종목 · 달력 '종목 고르기'에서 날마다 흐름 보기 · 종목을 누르면 그래프</span></div>
+          <span className="spacer" />
+          <button className="btn small" onClick={() => setWf(wf ? null : { name: '', currency: 'KRW', ticker: '' })}>{wf ? '닫기' : '+ 관심 종목'}</button>
+        </div>
+        {wf && (
+          <div className="watch-form">
+            <input className="text" placeholder="종목 이름 (예: KODEX 반도체)" value={wf.name} onChange={(e) => setWf({ ...wf, name: e.target.value })} />
+            <span className="seg">{(['KRW', 'USD'] as const).map((c) => <button key={c} type="button" className={wf.currency === c ? 'on' : ''} onClick={() => setWf({ ...wf, currency: c })}>{CUR_NAME[c]}</button>)}</span>
+            <input className="text short" placeholder={wf.currency === 'USD' ? '티커 (예: QQQ)' : '코드 6자리 (예: 091160)'} value={wf.ticker} onChange={(e) => setWf({ ...wf, ticker: e.target.value })} />
+            <button className="btn small primary" onClick={() => void addWatch()}>넣기</button>
+          </div>
+        )}
+        {!watch.length ? (
+          !wf && <p className="muted small">아직 없어요. '+ 관심 종목'으로 사기 전에 지켜볼 종목을 넣어 보세요.</p>
         ) : (
-          <table className="tbl">
-            <thead><tr><th>종목</th><th className="r">보유 수량</th><th className="r">평균 매수가</th><th className="r">현재가</th><th className="r">매수 금액</th><th className="r">평가금액</th><th className="r">수익률</th><th>비중</th><th>처음 산 날</th></tr></thead>
+          <table className="tbl watch-tbl">
+            <thead><tr><th>종목</th><th>넣은 날</th><th className="r">현재가</th><th /></tr></thead>
             <tbody>
-              {held.map((s) => {
-                const w = a.stockValue ? (s.value / a.total) * 100 : 0;
+              {watch.map((s) => {
+                const b = s.watch!.base;
                 return (
                   <tr key={s.id} className={`click ${sel === s.id ? 'sel' : ''}`} onClick={() => setSel(s.id)}>
-                    <td><b>{s.name}</b></td>
-                    <td className="r">{fmt(s.qty)}</td>
-                    <td className="r">{fmt(s.avg)}</td>
-                    <td className="r">{s.last ? fmt(s.last.value) : '—'}{s.last && <div className="muted small">{md(s.last.date, false)}</div>}</td>
-                    <td className="r">{won(s.cost)}</td>
-                    <td className="r">{won(s.value)}</td>
-                    <td className="r">{s.last ? <Chg now={s.last.value} before={s.avg} /> : '—'}</td>
-                    <td><span className="bar"><i style={{ width: `${Math.min(100, w)}%` }} /></span> {w.toFixed(0)}%</td>
-                    <td className="muted">{md(s.first, false)}</td>
+                    <td><b>{s.name}</b> <span className="muted small">{s.currency === 'USD' ? '해외' : '국내'}</span> <button className="stop-edit" title="이름 바꾸기" onClick={(e) => { e.stopPropagation(); void renameStock(s); }}>✎</button></td>
+                    <td className="muted">{s.watchFrom ? md(s.watchFrom, false) : b ? md(b.date, false) : '—'}</td>
+                    <td className="r nw">{s.last ? px(s.last.value, s.currency) : <span className="muted small">{s.ticker ? '내일부터' : '코드 없음'}</span>}{s.last && <div className="muted small">{md(s.last.date, false)}</div>}</td>
+                    <td className="r" onClick={(e) => e.stopPropagation()}><button className="stop-edit" title="관심 종목에서 빼기" onClick={() => void dropWatch(s)}>×</button></td>
                   </tr>
                 );
               })}
-              <tr className="sum"><td>합계</td><td /><td /><td /><td className="r">{won(held.reduce((n, s) => n + s.cost, 0))}</td><td className="r">{won(a.stockValue)}</td><td className="r"><Chg now={a.stockValue} before={held.reduce((n, s) => n + s.cost, 0)} /></td><td /><td /></tr>
             </tbody>
           </table>
         )}
@@ -479,7 +778,7 @@ export function HoldingsPage({ toast }: { toast: Toast }) {
                   <td>{md(t.date, false)}</td>
                   <td className={t.side === 'buy' ? 'up' : 'down'}>{t.side === 'buy' ? '매수' : '매도'}</td>
                   <td className="r">{fmt(t.qty)}</td>
-                  <td className="r">{fmt(t.price)}</td>
+                  <td className="r nw">{px(t.price, det.stock.currency)}</td>
                   <td className="muted">{t.reason}</td>
                 </tr>
               ))}
@@ -540,8 +839,8 @@ export function TradesPage({ toast }: { toast: Toast }) {
               <td>{t.actual && DIR[t.actual]}</td>
               <td className={t.side === 'buy' ? 'up' : 'down'}>{t.side === 'buy' ? '매수' : '매도'}</td>
               <td className="r">{fmt(t.qty)}</td>
-              <td className="r">{fmt(t.price)}</td>
-              <td className="r">{won(t.qty * t.price)}</td>
+              <td className="r nw">{px(t.price, t.currency)}</td>
+              <td className="r nw">{money(t.qty * t.price, t.currency)}</td>
               <td className="muted">{t.reason}</td>
               <td>{t.mood && <span className={`pill on ${t.mood}`}>{MOOD[t.mood]}</span>}</td>
             </tr>
@@ -556,18 +855,32 @@ export function TradesPage({ toast }: { toast: Toast }) {
 // ---------- 달력 ----------
 export function CalendarPage() {
   const [month, setMonth] = useState<string | null>(null);
-  const [c, setC] = useState<{ today: string; month: string; indices: { id: number; name: string }[]; values: { id: number; date: string; value: number }[]; prev: { id: number; value: number }[]; trades: { date: string; side: string; name: string }[]; journals: { date: string; mood: string; schedule: string; hasNote: boolean }[] } | null>(null);
+  const [c, setC] = useState<{ today: string; month: string; indices: { id: number; name: string }[]; values: { id: number; date: string; value: number }[]; prev: { id: number; value: number }[]; trades: { date: string; side: string; name: string }[]; journals: { date: string; mood: string; schedule: string; hasNote: boolean }[]; stocks: { id: number; name: string; currency: Cur; kind: 'held' | 'watch' }[]; stockValues: { id: number; date: string; value: number }[]; stockPrev: { id: number; value: number }[] } | null>(null);
+  // 종목 칩: 기본은 꺼짐, 켠 것만 기억 (mi_cal_stk)
+  const [stkPick, setStkPick] = useState(false);
+  const [stkOn, setStkOn] = useState<number[]>(() => { try { return JSON.parse(localStorage.getItem('mi_cal_stk') ?? '[]'); } catch { return []; } });
   const [open, setOpen] = useState<string | null>(null);
   const [edit, setEdit] = useState('');
   const [reload, setReload] = useState(0);
-  const [sel, setSel] = useState<number[]>(() => { try { return JSON.parse(localStorage.getItem('mi_cal') ?? '[]'); } catch { return []; } });
+  // 달력 지수 칩: 기본은 전부 켜짐, 누르면 그 지수만 꺼짐(꺼 둔 것만 기억 — mi_cal_off). 예전 '고른 것만'(mi_cal)은 처음 한 번 꺼 둔 목록으로 바꿔 씀
+  const [off, setOff] = useState<number[] | null>(() => { try { const v = localStorage.getItem('mi_cal_off'); return v ? JSON.parse(v) : null; } catch { return null; } });
   useEffect(() => void mi<NonNullable<typeof c>>(`/calendar${month ? `?month=${month}` : ''}`).then((x) => (setC(x), setMonth(x.month))), [month, reload]);
   if (!c) return <div className="loading">불러오는 중…</div>;
-  const shown = sel.length ? c.indices.filter((i) => sel.includes(i.id)) : c.indices;
-  const toggle = (id: number) => { const n = sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]; setSel(n); localStorage.setItem('mi_cal', JSON.stringify(n)); };
+  const hid = off ?? (() => { try { const old: number[] = JSON.parse(localStorage.getItem('mi_cal') ?? '[]'); return old.length ? c.indices.filter((i) => !old.includes(i.id)).map((i) => i.id) : []; } catch { return []; } })();
+  const saveOff = (n: number[]) => (setOff(n), localStorage.setItem('mi_cal_off', JSON.stringify(n)));
+  const shown = c.indices.filter((i) => !hid.includes(i.id));
+  const toggle = (id: number) => saveOff(hid.includes(id) ? hid.filter((x) => x !== id) : [...hid, id]);
+  // '전체': 다 켜져 있으면 다 끄고(지수 없이 종목만 보기), 하나라도 꺼져 있으면 다 켬
+  const allToggle = () => saveOff(hid.length ? [] : c.indices.map((i) => i.id));
   const by = new Map<number, { date: string; value: number }[]>();
   for (const v of c.values) by.set(v.id, [...(by.get(v.id) ?? []), v]);
   const p0 = new Map(c.prev.map((p) => [p.id, p.value]));
+  const sBy = new Map<number, { date: string; value: number }[]>();
+  for (const v of c.stockValues) sBy.set(v.id, [...(sBy.get(v.id) ?? []), v]);
+  const sP0 = new Map(c.stockPrev.map((p) => [p.id, p.value]));
+  const sValOn = (id: number, date: string) => { const l = sBy.get(id) ?? []; const i = l.findIndex((x) => x.date === date); return i < 0 ? null : { v: l[i].value, b: i > 0 ? l[i - 1].value : (sP0.get(id) ?? null) }; };
+  const stkShown = c.stocks.filter((x) => stkOn.includes(x.id));
+  const stkToggle = (id: number) => setStkOn((on) => { const n = on.includes(id) ? on.filter((x) => x !== id) : [...on, id]; localStorage.setItem('mi_cal_stk', JSON.stringify(n)); return n; });
   const valOn = (id: number, date: string) => { const l = by.get(id) ?? []; const i = l.findIndex((x) => x.date === date); return i < 0 ? null : { v: l[i].value, b: i > 0 ? l[i - 1].value : (p0.get(id) ?? null) }; };
   const [y, m] = c.month.split('-').map(Number);
   const lead = (new Date(y, m - 1, 1).getDay() + 6) % 7;
@@ -581,10 +894,43 @@ export function CalendarPage() {
         <h2 style={{ margin: '0 6px' }}>{y}년 {m}월</h2>
         <button className="btn small" onClick={() => setMonth(addMonth(c.month, 1))}>▶</button>
       </div>
-      <div className="chips">
-        <button className={`chip ${!sel.length ? 'on' : ''}`} onClick={() => (setSel([]), localStorage.setItem('mi_cal', '[]'))}>전체</button>
-        {c.indices.map((i) => <button key={i.id} className={`chip ${sel.includes(i.id) ? 'on' : ''}`} onClick={() => toggle(i.id)}>{sel.includes(i.id) ? '✓ ' : ''}{i.name}</button>)}
+      <div className="chips cal-chips">
+        <button className={`chip ${!hid.length ? 'on' : ''}`} onClick={allToggle}>전체</button>
+        {c.indices.map((i) => <button key={i.id} className={`chip ${hid.includes(i.id) ? '' : 'on'}`} onClick={() => toggle(i.id)}>{i.name}</button>)}
       </div>
+      {!!c.stocks.length && (
+        <div className="stk-bar cal-chips">
+          <button className={`chip stk-pick ${stkPick ? 'open' : ''}`} onClick={() => setStkPick(!stkPick)}>종목 고르기 {stkPick ? '▲' : '▼'}</button>
+          {!stkPick && stkShown.map((x) => <button key={x.id} className="chip on" title="누르면 끄기" onClick={() => stkToggle(x.id)}>{x.currency === 'USD' && <span className="cu">해외</span>}{x.name} <span className="x">×</span></button>)}
+          {!stkPick && !stkShown.length && <span className="muted small">보유·관심 종목의 종가를 달력에서 보려면 골라 주세요</span>}
+          {stkPick && (
+            <div className="stk-panel">
+              {(['held', 'watch'] as const).map((k) => {
+                const list = c.stocks.filter((x) => x.kind === k);
+                return (
+                  <div key={k} className="stk-grp">
+                    <div className="stk-h">{k === 'held' ? '보유 종목' : '관심 종목'}</div>
+                    {list.length ? (['KRW', 'USD'] as const).map((cu) => {
+                      const sub = list.filter((x) => x.currency === cu);
+                      return sub.length ? (
+                        <div key={cu} className="stk-sub">
+                          <small>{cu === 'USD' ? '해외' : '국내'}</small>
+                          {sub.map((x) => <button key={x.id} className={`chip ${stkOn.includes(x.id) ? 'on' : ''}`} onClick={() => stkToggle(x.id)}>{x.name}</button>)}
+                        </div>
+                      ) : null;
+                    }) : <span className="muted small">{k === 'held' ? '가진 종목이 없어요' : "보유 종목 탭의 '+ 관심 종목'으로 넣어요"}</span>}
+                  </div>
+                );
+              })}
+              <div className="stk-foot">
+                {!!stkOn.length && <button className="btn ghost small" onClick={() => { setStkOn([]); localStorage.setItem('mi_cal_stk', '[]'); }}>모두 끄기</button>}
+                <span className="spacer" />
+                <button className="btn small" onClick={() => setStkPick(false)}>닫기</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       <div className="cal">
         {['월', '화', '수', '목', '금', '토', '일'].map((w) => <div key={w} className="wh">{w}</div>)}
         {cells.map((d, k) => {
@@ -594,9 +940,13 @@ export function CalendarPage() {
           const j = c.journals.find((x) => x.date === date);
           return (
             <div key={k} title={j?.schedule || undefined} onClick={() => (setOpen(open === date ? null : date), setEdit(j?.schedule ?? ''))} className={`cd ${we ? 'we' : ''} ${date === c.today ? 'today' : ''}`}>
-              <span className="dn">{d}{j?.schedule && <i className="sdot" />}{j?.hasNote && <i className="dot" title="일지" />}{j?.mood && <small className={`mood ${j.mood}`}>{MOOD[j.mood]}</small>}</span>
-              {j?.schedule && <span className="sch">{j.schedule.split('\n')[0]}</span>}
-              {!we && shown.map((i) => { const v = valOn(i.id, date); return v ? <div key={i.id} className="ln"><small>{i.name}</small><b>{fmt(v.v)}</b><Chg now={v.v} before={v.b} /></div> : null; })}
+              <span className="dn">{d}{j?.schedule && <i className="sdot" />}{j?.hasNote && <i className="dot" title="일지" />}{j?.mood && <small className={`mood ${j.mood}`}>{MOOD[j.mood]}</small>}{j?.schedule && <span className="sch">{j.schedule.split('\n')[0]}</span>}</span>
+              {!we && (
+                <div className="lns">
+                  {shown.map((i) => { const v = valOn(i.id, date); return v ? <div key={i.id} className="ln"><small>{i.name}</small><b>{fmt(v.v)}</b><span className="cg"><Chg now={v.v} before={v.b} /></span></div> : null; })}
+                  {stkShown.map((x) => { const v = sValOn(x.id, date); return v ? <div key={`s${x.id}`} className="ln stk"><small>{x.name}</small><b>{px(v.v, x.currency)}</b><span className="cg"><Chg now={v.v} before={v.b} /></span></div> : null; })}
+                </div>
+              )}
               {c.trades.filter((t) => t.date === date).map((t, n) => <span key={n} className={`tg ${t.side}`}>{t.name} {t.side === 'buy' ? '매수' : '매도'}</span>)}
               {open === date && (
                 <div className="pop" onClick={(e) => e.stopPropagation()}>
@@ -667,7 +1017,7 @@ export function CafePage({ date, toast }: { date: string | null; toast: Toast })
           <div className="row cf-head">
             <b className="ct">{md(day)} 모의투자 일지</b>
             <span className="spacer" />
-            <span className="cf-acc">누적 <Chg now={acc.total} before={acc.deposit} /></span>
+            <span className="cf-acc">누적 <AccLine a={acc} withTotal={false} /></span>
           </div>
           {shownIdx.length > 0 && (
             <div className="cf-idx">{shownIdx.map((i) => <span key={i.id}>{i.name} <b>{fmt(i.value!)}</b> <Chg now={i.value!} before={i.prev} /></span>)}</div>
@@ -690,7 +1040,7 @@ export function CafePage({ date, toast }: { date: string | null; toast: Toast })
             {d.trades.length ? (
               <table className="tbl sm">
                 <thead><tr><th>종목</th><th>예상</th><th>실제</th><th>대응</th><th className="r">수량</th><th className="r">가격</th><th>사유</th><th>심리</th></tr></thead>
-                <tbody>{d.trades.map((t) => <tr key={t.id}><td><b>{t.name}</b></td><td>{DIR[t.expect] ?? ''}</td><td>{DIR[t.actual] ?? ''}</td><td><span className={`pill on ${t.side}`}>{t.side === 'buy' ? '매수' : '매도'}</span></td><td className="r">{hideQty ? '•••' : fmt(t.qty)}</td><td className="r">{hideAmt ? '•••' : fmt(t.price)}</td><td className="muted">{t.reason}</td><td>{t.mood && <span className={`pill on ${t.mood}`}>{MOOD[t.mood]}</span>}</td></tr>)}</tbody>
+                <tbody>{d.trades.map((t) => <tr key={t.id}><td><b>{t.name}</b></td><td>{DIR[t.expect] ?? ''}</td><td>{DIR[t.actual] ?? ''}</td><td><span className={`pill on ${t.side}`}>{t.side === 'buy' ? '매수' : '매도'}</span></td><td className="r">{hideQty ? '•••' : fmt(t.qty)}</td><td className="r">{hideAmt ? '•••' : px(t.price, t.currency)}</td><td className="muted">{t.reason}</td><td>{t.mood && <span className={`pill on ${t.mood}`}>{MOOD[t.mood]}</span>}</td></tr>)}</tbody>
               </table>
             ) : <p className="cp muted" style={{ marginTop: 6 }}>관망</p>}
           </div>
@@ -711,7 +1061,7 @@ export function SettingsPage({ toast, prefs, setPrefs }: { toast: Toast; prefs: 
     }
   };
   const [a, setA] = useState<Account | null>(null);
-  const [cash, setCash] = useState({ date: todayKST(), amount: '', memo: '' });
+  const [cash, setCash] = useState({ date: todayKST(), amount: '', memo: '', currency: 'KRW' as Cur });
   const [cur, setCur] = useState('');
   const [pw, setPw] = useState('');
   const load = () => mi<Account>('/account').then(setA);
@@ -755,27 +1105,46 @@ export function SettingsPage({ toast, prefs, setPrefs }: { toast: Toast; prefs: 
       </section>}
       <section className="card">
         <h3>시작 금액 · 돈 넣고 빼기</h3>
-        <p className="muted small">모의투자 시작 금액을 넣어 주세요. 중간에 돈을 더 넣거나 뺀 것도 여기 적으면, 수익률은 넣은 돈을 빼고 계산해요. 뺄 때는 앞에 -를 붙여요.</p>
+        <p className="muted small">모의투자 시작 금액을 넣어 주세요. 해외 주식도 하면 해외(달러) 계좌에 따로 넣어요. 중간에 돈을 더 넣거나 뺀 것도 여기 적으면, 수익률은 넣은 돈을 빼고 계산해요. 뺄 때는 앞에 -를 붙여요.</p>
         <div className="row wrap">
+          <span className="seg">{(['KRW', 'USD'] as const).map((c) => <button key={c} className={cash.currency === c ? 'on' : ''} onClick={() => setCash({ ...cash, currency: c })}>{CUR_NAME[c]}</button>)}</span>
           <input className="text short" type="date" value={cash.date} onChange={(e) => setCash({ ...cash, date: e.target.value })} />
-          <input className="text short" inputMode="numeric" placeholder="금액 (예: 50,000,000)" value={cash.amount} onChange={(e) => setCash({ ...cash, amount: e.target.value })} />
+          <input className="text short" inputMode="numeric" placeholder={cash.currency === 'USD' ? '달러 (예: 500,000)' : '금액 (예: 50,000,000)'} value={cash.amount} onChange={(e) => setCash({ ...cash, amount: e.target.value })} />
           <input className="text short" placeholder={a.started ? '메모 (예: 추가 입금)' : '메모 (예: 시작 금액)'} value={cash.memo} onChange={(e) => setCash({ ...cash, memo: e.target.value })} />
           <button className="btn primary" onClick={() => call('/cash', cash, '적었어요').then(() => setCash({ ...cash, amount: '', memo: '' }))}>넣기</button>
         </div>
         {a.cashMoves.length > 0 && (
           <table className="tbl">
-            <tbody>{a.cashMoves.map((c) => <tr key={c.id}><td>{md(c.date, false)}</td><td className={`r ${c.amount < 0 ? 'down' : ''}`}>{won(c.amount)}원</td><td className="muted">{c.memo}</td><td className="r"><button className="btn ghost small" onClick={() => confirm('지울까요?') && call('/cash/delete', { id: c.id })}>×</button></td></tr>)}<tr className="sum"><td>합계</td><td className="r">{won(a.deposit)}원</td><td /><td /></tr></tbody>
+            <tbody>
+              {a.cashMoves.map((c) => <tr key={c.id}><td>{md(c.date, false)}</td>{a.usesUSD && <td>{CUR_NAME[c.currency]}</td>}<td className={`r ${c.amount < 0 ? 'down' : ''}`}>{money(c.amount, c.currency)}</td><td className="muted">{c.memo}</td><td className="r"><button className="btn ghost small" onClick={() => confirm('지울까요?') && call('/cash/delete', { id: c.id })}>×</button></td></tr>)}
+              {(['KRW', 'USD'] as const).filter((c) => c === 'KRW' ? !a.usesUSD || a.krw.deposit !== 0 : a.usesUSD).map((c) => <tr key={c} className="sum"><td>합계</td>{a.usesUSD && <td>{CUR_NAME[c]}</td>}<td className="r">{money(pocketOf(a, c).deposit, c)}</td><td /><td /></tr>)}
+            </tbody>
           </table>
         )}
       </section>
+      <StopRuleSettings r0={a.stopRule} toast={toast} saved={load} />
+      {a.usesUSD && (
+        <section className="card">
+          <div className="row">
+            <h3 style={{ margin: 0 }}>지수 대비 수익률</h3>
+            <span className="spacer" />
+            <span className="muted small">해외 비교 지수</span>
+            <span className="seg">{(['S&P500', '나스닥'] as const).map((n) => <button key={n} className={a.bench.usdName === n ? 'on' : ''} onClick={() => a.bench.usdName !== n && call('/bench', { usd: n }, `해외 계좌를 ${n}와 비교해요`)}>{n}</button>)}</span>
+          </div>
+          <p className="muted small" style={{ margin: '6px 0 0' }}>국내 계좌는 코스피, 해외 계좌는 고른 지수와 비교 (처음 돈을 넣은 날 직전 장 종가부터)</p>
+        </section>
+      )}
       <EconSettings toast={toast} />
       <section className="card">
         <h3>종목</h3>
-        <p className="muted small">매매를 적으면 종목이 저절로 생겨요. 이름을 누르면 네이버 증권 주소를 바꿀 수 있어요. 보유는 없고 지켜보고 싶은 종목도 여기 넣어 두면 일지에서 값을 적을 수 있어요.</p>
+        <p className="muted small">매매를 적으면 종목이 저절로 생겨요. 이름을 누르면 네이버 증권 주소를, ✎를 누르면 이름을 바꿔요(긴 ETF 이름 줄이기 · 기록은 그대로). 옆의 KRW/USD는 국내·해외 계좌예요(매매 전에만 바꿀 수 있어요). 가진 종목의 종가는 저절로 불러오는데, '코드?'가 보이면 종목코드(국내 6자리 · 해외 티커)를 한 번 적어 주세요.</p>
         <div className="row wrap">
           {a.stocks.map((s) => (
             <span key={s.id} className="ichip">
               <button className="lnk" onClick={() => { const l = prompt(`${s.name} 네이버 증권 주소 (비우면 검색)`, s.link); if (l !== null) call('/stock', { id: s.id, name: s.name, link: l }); }}>{s.name}</button>
+              <button className="cur-tag" title="이름 바꾸기" onClick={() => { const n = prompt(`새 이름 (매매·종가 기록은 그대로 따라가요)`, s.name); if (n !== null && n.trim() && n.trim() !== s.name) call('/stock', { id: s.id, name: n.trim(), link: s.link }, '이름을 바꿨어요'); }}>✎</button>
+              <button className="cur-tag" title="국내·해외 바꾸기" onClick={() => confirm(`${s.name}을(를) ${s.currency === 'USD' ? '국내(원)' : '해외(달러)'} 종목으로 바꿀까요?`) && call('/stock', { id: s.id, name: s.name, link: s.link, currency: s.currency === 'USD' ? 'KRW' : 'USD' })}>{s.currency === 'USD' ? 'USD' : 'KRW'}</button>
+              {!canAuto(s) && <button className="cur-tag ask" title="값을 저절로 불러올 코드" onClick={() => { const t = prompt(s.currency === 'USD' ? `${s.name} 티커 (예: SPY)` : `${s.name} 종목코드 6자리 (예: KODEX 200 = 069500)`, s.ticker); if (t !== null) call('/stock', { id: s.id, name: s.name, link: s.link, ticker: t }); }}>코드?</button>}
               {s.qty === 0 && <button className="x" onClick={() => confirm(`${s.name}을(를) 뺄까요?`) && call('/stock/hide', { id: s.id })}>×</button>}
             </span>
           ))}
@@ -794,6 +1163,40 @@ export function SettingsPage({ toast, prefs, setPrefs }: { toast: Toast; prefs: 
         </div>
       </section>}
     </div>
+  );
+}
+function StopRuleSettings({ r0, toast, saved }: { r0: StopRule; toast: Toast; saved: () => void }) {
+  const [r, setR] = useState({ enabled: r0.enabled, loss: String(r0.loss), even: String(r0.even), trailFrom: String(r0.trailFrom), trailGap: String(r0.trailGap) });
+  const save = async (next = r) => {
+    try {
+      await mi('/stop-rule', next);
+      toast(next.enabled ? '손절 규칙을 저장했어요' : '손절 규칙을 껐어요');
+      saved();
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
+  };
+  const box = (k: 'loss' | 'even' | 'trailFrom' | 'trailGap', sign: string) => (
+    <span className="pct"><i>{sign}</i><input className="text" inputMode="decimal" disabled={!r.enabled} value={r[k]} onChange={(e) => setR({ ...r, [k]: e.target.value })} />%</span>
+  );
+  return (
+    <section className="card">
+      <div className="row">
+        <h3 style={{ margin: 0 }}>손절 규칙</h3>
+        <span className="spacer" />
+        <span className="seg">
+          <button className={r.enabled ? 'on' : ''} onClick={() => !r.enabled && (setR({ ...r, enabled: true }), void save({ ...r, enabled: true }))}>켜기</button>
+          <button className={!r.enabled ? 'on' : ''} onClick={() => r.enabled && (setR({ ...r, enabled: false }), void save({ ...r, enabled: false }))}>끄기</button>
+        </span>
+      </div>
+      <details className="e-auto-help"><summary>손절 규칙이란?</summary><p className="muted small">산 가격(평균 매수가) 기준. 오를수록 손절선이 따라 올라가고, 한 번 올라간 손절선은 내려오지 않음. 종가가 손절선 아래면 보유 종목·일지에 알림(앱이 대신 팔지는 않음). 종목마다 손절가를 직접 적을 수도 있음(보유 종목 표의 ✎). 단계를 안 쓰려면 0.</p></details>
+      <div className={`stop-rule ${r.enabled ? '' : 'off'}`}>
+        <div><small>① 손절</small>산 가격보다 {box('loss', '−')} 떨어지면 팔기</div>
+        <div><small>② 손절선 올리기</small>{box('even', '+')} 오르면 손절선을 산 가격으로</div>
+        <div><small>③ 따라 올리기</small>{box('trailFrom', '+')} 부터 최고가에서 {box('trailGap', '−')}</div>
+      </div>
+      {r.enabled && <div className="row" style={{ marginTop: 10 }}><span className="spacer" /><button className="btn primary" onClick={() => void save()}>저장</button></div>}
+    </section>
   );
 }
 function StockAdd({ add }: { add: (n: string) => void }) {

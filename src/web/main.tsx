@@ -57,17 +57,17 @@ const MOCK = [
   ['/collect', '모아 보기'],
   ['/calendar', '달력'],
   ['/cafe', '카페 이미지'],
+  ['/settings', '모의투자 설정'],
 ] as const;
 
 // 업데이트 소식: 새 기능이 들어오면 한 번만 가운데 창으로 알림 (확인을 눌러야 닫힘). 새 소식이 생기면 NEWS.id를 바꾸고 줄만 고치기
 const NEWS = {
-  id: '2026-12-stop',
+  id: '2026-12-settings',
   lines: [
-    ['국내·해외 계좌 나누기', "설정 › 시작 금액에서 '해외 · 달러'로 달러 예수금을 따로 넣어요."],
-    ['종가 저절로 불러오기', "일지의 '코드 적기'로 코드를 한 번만 적으면 돼요(국내 6자리 · 해외 티커)."],
-    ['손절 규칙', '설정에서 켜면 손절선에 닿을 때 일지에 알려 줘요.'],
-    ['지수 대비 수익률', '국내는 코스피, 해외는 S&P500과 비교해 보여 줘요.'],
-    ['관심 종목 빼기', '오늘 값 칸에서 ×로 바로 빼요.'],
+    ['설정이 나뉘었어요', "모의투자 설정은 모의투자 탭 맨 끝, 이슈브리핑 설정은 이슈브리핑 탭 맨 끝으로 옮겼어요. 오른쪽 위 ⚙ 설정에는 메뉴 켜고 끄기 · 자동 업데이트 · 비밀번호만 남아요."],
+    ['지켜볼 종목은 관심 종목으로', "보유 종목 › '+ 관심 종목'에 넣으면 사지 않아도 종가가 들어와 달력에서 흐름을 볼 수 있어요(지난 한 달 치도). 이슈브리핑 설정의 시장 묶음은 시장 달력과 일지 '지수' 칸에만 나와요."],
+    ['티커 저장 오류 고침', "이슈브리핑 설정에서 '직접'을 눌러 티커를 넣으면 '이름을 적어 주세요'가 뜨던 문제를 고쳤어요. 막혔던 분은 다시 넣어 주세요."],
+    ['지수 칸 최근 등락', '그날 값이 아직 안 들어온 칸에도 가장 최근 값의 등락이 흐리게 보여요.'],
   ],
 };
 function UpdateNews() {
@@ -116,19 +116,20 @@ function App() {
   else if (p0 === '/calendar') page = <CalendarPage />;
   else if (p0 === '/cafe') page = <CafePage date={params.get('date')} toast={toast} />;
   else if (p0 === '/settings') page = <SettingsPage toast={toast} prefs={pf} setPrefs={setPrefs} />;
+  else if (p0 === '/app-settings') page = <SettingsPage part="app" toast={toast} prefs={pf} setPrefs={setPrefs} />;
   else page = <JournalPage key={params.get('date') ?? 'today'} date={params.get('date')} toast={toast} />;
   return (
     <div className="app">
       <header className="top">
         <a href="#/" className="brand" title="모의투자 일지"><span className="wordmark">STOCK DIARY</span></a>
         <nav>
-          <a href="#/" className={!econ && p0 !== '/settings' ? 'on' : ''}>모의투자</a>
+          <a href="#/" className={!econ && p0 !== '/app-settings' ? 'on' : ''}>모의투자</a>
           {pf.study && <a href="#/econ" className={econ ? 'on' : ''}>이슈브리핑{badge > 0 && <span className="e-badge">{badge}</span>}</a>}
         </nav>
         <span className="spacer" />
-        <a href="#/settings" className={`gear ${p0 === '/settings' ? 'on' : ''}`}>⚙ 설정</a>
+        <a href="#/app-settings" className={`gear ${p0 === '/app-settings' ? 'on' : ''}`}>⚙ 설정</a>
       </header>
-      {!econ && p0 !== '/settings' && (
+      {!econ && p0 !== '/app-settings' && (
         <div className="e-sub">
           {MOCK.map(([h, name]) => <a key={h} href={`#${h}`} className={p0 === h ? 'on' : ''}>{name}</a>)}
         </div>

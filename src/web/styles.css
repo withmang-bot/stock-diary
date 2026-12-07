@@ -574,3 +574,7 @@ tr.dragging .drag-handle { cursor: grabbing; color: var(--main); }
 .stk-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex-basis: 100%; }
 .stk-sub > small { min-width: 26px; }
 .cal-chips .chip .cu { font-size: 11px; font-weight: 600; margin-right: 5px; color: #2f5d45; opacity: .55; }
+
+/* 지수 칸: 그날 값이 아직 없을 때 — 최근 값의 등락을 흐리게 */
+.chg-old { opacity: .5; font-weight: 600; margin-left: 2px; }
+

@@ -344,18 +344,18 @@ export async function delGroup(env: Env, idRaw: unknown) {
   await run(env, 'UPDATE econ_groups SET sort = -1 WHERE id = ?', [id]); // 숨긴 항목이 남아 있으면 지우지 않고 뒤로
 }
 export async function saveItem(env: Env, b: Record<string, unknown>) {
+  // 야후 기호(자동 불러오기)만 바꿀 때 — 이름은 안 보내므로 이름 검사보다 먼저
+  if (b.id && typeof b.ticker === 'string') {
+    const t = b.ticker.trim().toUpperCase();
+    if (!/^[A-Z0-9.^=-]{0,20}$/.test(t)) throw new UserError('티커는 영어·숫자로 적어 주세요. (예: AAPL, 005930.KS)');
+    await run(env, 'UPDATE econ_items SET ticker = ? WHERE id = ?', [t, Number(b.id)]);
+    return;
+  }
   const name = str(b.name, 60);
   if (!name) throw new UserError('이름을 적어 주세요.');
   const gid = Number(b.groupId);
   const link = str(b.link, 500);
   if (b.id) {
-    // 야후 기호(자동 불러오기): 보낸 경우에만 바꿈, 비우면 직접 적기
-    if (typeof b.ticker === 'string') {
-      const t = b.ticker.trim().toUpperCase();
-      if (!/^[A-Z0-9.^=-]{0,20}$/.test(t)) throw new UserError('티커는 영어·숫자로 적어 주세요. (예: AAPL, 005930.KS)');
-      await run(env, 'UPDATE econ_items SET ticker = ? WHERE id = ?', [t, Number(b.id)]);
-      return;
-    }
     await run(env, 'UPDATE econ_items SET name = ?, link = ?, currency = COALESCE(?, currency) WHERE id = ?', [name, link, b.currency === 'KRW' || b.currency === 'USD' ? b.currency : null, Number(b.id)]);
     return;
   }

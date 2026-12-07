@@ -71,8 +71,9 @@ export function Econ({ sub, toast, lecture = true }: { sub: string; toast: Toast
         <a href="#/econ" className={sub !== 'study' && sub !== 'notes' ? 'on' : ''}><IcoChart /> 시장</a>
         <a href="#/econ/study" className={sub === 'study' ? 'on' : ''}><IcoBook /> 공부</a>
         <a href="#/econ/notes" className={sub === 'notes' ? 'on' : ''}><IcoNotes /> 기사 모아 보기</a>
+        <a href="#/econ/settings" className={sub === 'settings' ? 'on' : ''}>이슈브리핑 설정</a>
       </div>
-      {sub === 'study' ? <StudyPage toast={toast} lecture={lecture} /> : sub === 'notes' ? <NotesPage toast={toast} /> : <MarketPage toast={toast} />}
+      {sub === 'study' ? <StudyPage toast={toast} lecture={lecture} /> : sub === 'notes' ? <NotesPage toast={toast} /> : sub === 'settings' ? <div className="settings"><EconSettings toast={toast} /></div> : <MarketPage toast={toast} />}
     </div>
   );
 }
@@ -222,7 +223,7 @@ function MarketCalendar({ toast, onSaved }: { toast: Toast; onSaved: () => void 
           );
         })}
       </div>
-      <p className="muted small">날짜 칸을 누르면 그 자리에서 값을 적어요 (지난 날도) · 묶음은 ⚙ 설정에서 · 전에 적은 값보다 오르면 <span className="e-up">▲</span> 내리면 <span className="e-down">▼</span></p>
+      <p className="muted small">날짜 칸을 누르면 그 자리에서 값을 적어요 (지난 날도) · 묶음은 '이슈브리핑 설정'에서 · 전에 적은 값보다 오르면 <span className="e-up">▲</span> 내리면 <span className="e-down">▼</span></p>
     </section>
   );
 }
@@ -290,7 +291,7 @@ function StockPanel({ sel, setSel, toast, onChanged }: { sel: number | null; set
       <div className="row">
         <h3 style={{ margin: 0 }}>내 주식</h3>
         <span className="spacer" />
-        <a className="muted small" href="#/settings">종목 넣고 빼기 ⚙</a>
+        <a className="muted small" href="#/econ/settings">종목 넣고 빼기 ⚙</a>
       </div>
       {(['KRW', 'USD'] as Cur[]).filter((c) => held.some((r) => r.currency === c)).map((c) => {
         const hs = held.filter((r) => r.currency === c);
@@ -404,7 +405,7 @@ function StockChart({ id, toast, onChanged }: { id: number | null; toast: Toast;
   useEffect(() => {
     if (id) api<StockDetail>(`/econ/stock?id=${id}`).then(setD).catch((e) => toast(e.message, true));
   }, [id]);
-  if (!id) return <section className="card"><p className="muted">설정에서 '내 주식'에 종목을 넣으면 여기에 차트가 나와요.</p></section>;
+  if (!id) return <section className="card"><p className="muted">'이슈브리핑 설정'의 '내 주식'에 종목을 넣으면 여기에 차트가 나와요.</p></section>;
   if (!d) return <section className="card">불러오는 중…</section>;
   const t = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
   const cut = range === 'all' ? '0000' : new Date(Date.parse(t) - (range === '1m' ? 31 : 92) * 864e5).toISOString().slice(0, 10);

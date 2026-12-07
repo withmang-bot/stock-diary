@@ -5,7 +5,7 @@ const mi = <T,>(path: string, body?: unknown) => api<T>(A + path, body);
 import { copyImage, saveImages } from './imageSave';
 import type { Prefs, Toast } from './main';
 import { EconSettings } from './Econ';
-import { A, EMBED, H } from './base';
+import { A, H } from './base';
 import { UpdateKit } from './UpdateKit';
 
 // ---------- 공용 ----------
@@ -49,7 +49,7 @@ const MOODS = ['fear', 'anxious', 'neutral', 'hope', 'greed'];
 
 interface Trade { id: number; date: string; stockId: number; name: string; currency: Cur; side: 'buy' | 'sell'; qty: number; price: number; expect: string; actual: string; reason: string; mood: string }
 type Review = { week: string; end: string; holdNote: string; judge: string; mood: string; feedback: string; buys: number; sells: number; hit: number; checked: number };
-interface Day { date: string; week: string; journal: { schedule: string; plan: string; mood: string; moodNote: string; thought: string } | null; trades: Trade[]; scenario: string; scenarioUp?: string; scenarioDown?: string; review?: Review; indices: { id: number; name: string; link: string; value: number | null; prev: number | null; prevDate: string | null }[]; stocks: { id: number; name: string; link: string; currency: Cur; ticker: string; price: number | null; auto: boolean }[]; weekEvents?: { date: string; title: string }[]; notice?: Notice | null }
+interface Day { date: string; week: string; journal: { schedule: string; plan: string; mood: string; moodNote: string; thought: string } | null; trades: Trade[]; scenario: string; scenarioUp?: string; scenarioDown?: string; review?: Review; indices: { id: number; name: string; link: string; value: number | null; prev: number | null; prevDate: string | null; prev2?: number | null }[]; stocks: { id: number; name: string; link: string; currency: Cur; ticker: string; price: number | null; auto: boolean }[]; weekEvents?: { date: string; title: string }[]; notice?: Notice | null }
 type Notice = { title: string; start: string; end: string; allowed: string; banned: string; memo: string };
 type Pocket = { deposit: number; cash: number; stockValue: number; total: number };
 type HeldStock = { id: number; name: string; link: string; currency: Cur; ticker: string; qty: number; avg: number; cost: number; first: string | null; realized: number; last: { date: string; value: number } | null; value: number; stop: Stop | null; watchFrom: string | null; watch: { from: string | null; base: { date: string; value: number } | null; traded: boolean } | null };
@@ -161,6 +161,8 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
       const { rvHold, rvJudge, rvMood, rvFeedback, ...jf } = f;
       await mi('/journal', { date: day, ...jf, review: { holdNote: rvHold, judge: rvJudge, mood: rvMood, feedback: rvFeedback }, indices: iv, prices: pv });
       setSaved(JSON.stringify([f, iv, pv]));
+      setD((x) => (x ? { ...x, scenario: f.scenario, scenarioUp: f.scenarioUp, scenarioDown: f.scenarioDown } : x));
+      setScEdit(false);
       toast(`${md(day, false)} 일지를 저장했어요`);
     } catch (e) {
       toast((e as Error).message, true);
@@ -168,7 +170,7 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
   };
   const held = acc.stocks.filter((s) => s.qty > 0 || d.stocks.some((x) => x.id === s.id));
   const dropStock = async (s: HeldStock) => {
-    if (!confirm(`${s.name}을(를) 관심 종목에서 뺄까요? (설정 › 종목에서 같은 이름으로 다시 넣으면 돌아와요)`)) return;
+    if (!confirm(`${s.name}을(를) 관심 종목에서 뺄까요? (모의투자 설정 › 모의투자 종목에서 같은 이름으로 다시 넣으면 돌아와요)`)) return;
     try {
       await mi('/stock/hide', { id: s.id });
       setAcc(await mi<Account>('/account'));
@@ -199,7 +201,7 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
     <div className="journal">
       {!acc.started && (
         <div className="card notice">
-          처음이시죠? <b>⚙ 설정</b>에서 <b>시작 금액</b>(예: 5,000만 원)을 먼저 넣어 주세요. 그래야 수익률이 계산돼요.
+          처음이시죠? <b>모의투자 설정</b>에서 <b>시작 금액</b>(예: 5,000만 원)을 먼저 넣어 주세요. 그래야 수익률이 계산돼요.
           <a className="btn primary small" href={`${H}/settings`}>시작 금액 넣기</a>
         </div>
       )}
@@ -232,6 +234,7 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
               <div className="lab sc-head">
                 <span>이번 주 시나리오 <span className="muted small">{md(d.week, false)} 주 · 이벤트별로 오르면/내리면 어떻게 될지</span></span>
                 {read && <button type="button" className="btn small" onClick={() => setScEdit(true)}>고치기</button>}
+                {!read && (f.scenario || f.scenarioUp || f.scenarioDown) && <button type="button" className="btn small primary" onClick={() => void save()}>저장</button>}
               </div>
               {read ? (
                 <div className="sc-read">
@@ -289,7 +292,7 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
             <label key={i.id} className="ib">
               <a href={naver(i)} target="_blank" rel="noreferrer" title="네이버 증권에서 보기">{i.name}</a>
               <input className="text" inputMode="decimal" placeholder={i.prev != null ? fmt(i.prev) : '—'} value={iv[i.id] ?? ''} onChange={(e) => setIv({ ...iv, [i.id]: e.target.value })} />
-              {iv[i.id] && Number(iv[i.id].replace(/,/g, '')) ? <Chg now={Number(iv[i.id].replace(/,/g, ''))} before={i.prev} /> : <span className="muted small">{i.prevDate ? `${md(i.prevDate, false)} 값` : '\u00a0'}</span>}
+              {iv[i.id] && Number(iv[i.id].replace(/,/g, '')) ? <Chg now={Number(iv[i.id].replace(/,/g, ''))} before={i.prev} /> : <span className="muted small">{i.prevDate ? <>{md(i.prevDate, false)} <span className="chg-old"><Chg now={i.prev!} before={i.prev2} /></span></> : '\u00a0'}</span>}
             </label>
           ))}
         </div>
@@ -1052,7 +1055,7 @@ export function CafePage({ date, toast }: { date: string | null; toast: Toast })
 }
 
 // ---------- 설정 ----------
-export function SettingsPage({ toast, prefs, setPrefs }: { toast: Toast; prefs: Prefs; setPrefs: (p: Prefs) => void }) {
+export function SettingsPage({ toast, prefs, setPrefs, part = 'mock' }: { toast: Toast; prefs: Prefs; setPrefs: (p: Prefs) => void; part?: 'mock' | 'app' }) {
   const toggle = async (key: keyof Prefs) => {
     try {
       setPrefs(await api<Prefs>('/prefs', { key, on: !prefs[key] }));
@@ -1083,12 +1086,11 @@ export function SettingsPage({ toast, prefs, setPrefs }: { toast: Toast; prefs: 
       toast((e as Error).message, true);
     }
   };
-  if (!a) return <div className="loading">불러오는 중…</div>;
-  return (
-    <div className="settings">
-      <h2>설정</h2>
-      <NoticeSettings toast={toast} />
-      {!EMBED && <section className="card">
+  if (part === 'app')
+    return (
+      <div className="settings">
+        <h2>설정</h2>
+      <section className="card">
         <h3>메뉴 켜고 끄기</h3>
         {([
           ['study', '이슈브리핑', '시장 달력 · 실제 내 주식 · 경제 기사 · 기사 모아 보기'],
@@ -1102,7 +1104,25 @@ export function SettingsPage({ toast, prefs, setPrefs }: { toast: Toast; prefs: 
             </span>
           </div>
         ))}
-      </section>}
+      </section>
+      <UpdateKit upstream="moamoa-money/stock-diary" storageKey="mi_repo" />
+      <section className="card">
+        <h3>비밀번호 바꾸기</h3>
+        <div className="row wrap">
+          <input className="text short" type="password" placeholder="지금 비밀번호" value={cur} onChange={(e) => setCur(e.target.value)} />
+          <input className="text short" type="password" placeholder="새 비밀번호 (6자 이상)" value={pw} onChange={(e) => setPw(e.target.value)} />
+          <button className="btn" onClick={() => callApp('/settings/password', { current: cur, password: pw }, '비밀번호를 바꿨어요').then(() => (setCur(''), setPw('')))}>바꾸기</button>
+          <span className="spacer" />
+          <button className="btn ghost" onClick={() => api('/logout', {}).then(() => location.reload())}>로그아웃</button>
+        </div>
+      </section>
+      </div>
+    );
+  if (!a) return <div className="loading">불러오는 중…</div>;
+  return (
+    <div className="settings">
+      <h2>모의투자 설정</h2>
+      <NoticeSettings toast={toast} />
       <section className="card">
         <h3>시작 금액 · 돈 넣고 빼기</h3>
         <p className="muted small">모의투자 시작 금액을 넣어 주세요. 해외 주식도 하면 해외(달러) 계좌에 따로 넣어요. 중간에 돈을 더 넣거나 뺀 것도 여기 적으면, 수익률은 넣은 돈을 빼고 계산해요. 뺄 때는 앞에 -를 붙여요.</p>
@@ -1122,21 +1142,8 @@ export function SettingsPage({ toast, prefs, setPrefs }: { toast: Toast; prefs: 
           </table>
         )}
       </section>
-      <StopRuleSettings r0={a.stopRule} toast={toast} saved={load} />
-      {a.usesUSD && (
-        <section className="card">
-          <div className="row">
-            <h3 style={{ margin: 0 }}>지수 대비 수익률</h3>
-            <span className="spacer" />
-            <span className="muted small">해외 비교 지수</span>
-            <span className="seg">{(['S&P500', '나스닥'] as const).map((n) => <button key={n} className={a.bench.usdName === n ? 'on' : ''} onClick={() => a.bench.usdName !== n && call('/bench', { usd: n }, `해외 계좌를 ${n}와 비교해요`)}>{n}</button>)}</span>
-          </div>
-          <p className="muted small" style={{ margin: '6px 0 0' }}>국내 계좌는 코스피, 해외 계좌는 고른 지수와 비교 (처음 돈을 넣은 날 직전 장 종가부터)</p>
-        </section>
-      )}
-      <EconSettings toast={toast} />
       <section className="card">
-        <h3>종목</h3>
+        <h3>모의투자 종목</h3>
         <p className="muted small">매매를 적으면 종목이 저절로 생겨요. 이름을 누르면 네이버 증권 주소를, ✎를 누르면 이름을 바꿔요(긴 ETF 이름 줄이기 · 기록은 그대로). 옆의 KRW/USD는 국내·해외 계좌예요(매매 전에만 바꿀 수 있어요). 가진 종목의 종가는 저절로 불러오는데, '코드?'가 보이면 종목코드(국내 6자리 · 해외 티커)를 한 번 적어 주세요.</p>
         <div className="row wrap">
           {a.stocks.map((s) => (
@@ -1151,17 +1158,19 @@ export function SettingsPage({ toast, prefs, setPrefs }: { toast: Toast; prefs: 
           <StockAdd add={(n) => call('/stock', { name: n }, '종목을 넣었어요')} />
         </div>
       </section>
-      {!EMBED && <UpdateKit upstream="moamoa-money/stock-diary" storageKey="mi_repo" />}
-      {!EMBED && <section className="card">
-        <h3>비밀번호 바꾸기</h3>
-        <div className="row wrap">
-          <input className="text short" type="password" placeholder="지금 비밀번호" value={cur} onChange={(e) => setCur(e.target.value)} />
-          <input className="text short" type="password" placeholder="새 비밀번호 (6자 이상)" value={pw} onChange={(e) => setPw(e.target.value)} />
-          <button className="btn" onClick={() => callApp('/settings/password', { current: cur, password: pw }, '비밀번호를 바꿨어요').then(() => (setCur(''), setPw('')))}>바꾸기</button>
-          <span className="spacer" />
-          <button className="btn ghost" onClick={() => api('/logout', {}).then(() => location.reload())}>로그아웃</button>
-        </div>
-      </section>}
+      <StopRuleSettings r0={a.stopRule} toast={toast} saved={load} />
+      {a.usesUSD && (
+        <section className="card">
+          <div className="row">
+            <h3 style={{ margin: 0 }}>지수 대비 수익률</h3>
+            <span className="spacer" />
+            <span className="muted small">해외 비교 지수</span>
+            <span className="seg">{(['S&P500', '나스닥'] as const).map((n) => <button key={n} className={a.bench.usdName === n ? 'on' : ''} onClick={() => a.bench.usdName !== n && call('/bench', { usd: n }, `해외 계좌를 ${n}와 비교해요`)}>{n}</button>)}</span>
+          </div>
+          <p className="muted small" style={{ margin: '6px 0 0' }}>국내 계좌는 코스피, 해외 계좌는 고른 지수와 비교 (처음 돈을 넣은 날 직전 장 종가부터)</p>
+        </section>
+      )}
+      {!prefs.study && <EconSettings toast={toast} />}
     </div>
   );
 }

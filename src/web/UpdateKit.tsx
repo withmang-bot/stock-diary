@@ -1,5 +1,7 @@
 // 자동 업데이트 켜기 (한 번만): 설치 버튼으로 만든 저장소에 '원본에서 업데이트 받기' 장치가 빠진 경우가 있어서,
-// 내 깃허브 저장소 주소를 넣으면 그 파일을 만드는 깃허브 화면을 내용까지 채워서 열어 줌 → 초록 버튼만 누르면 끝.
+// 내 깃허브 저장소 주소를 넣으면 장치 내용을 복사하고 깃허브 새 파일 화면을 열어 줌 → 붙여넣고 초록 버튼.
+// - 복사가 실패하면 깃허브 창을 열지 않고 알려 줌 (예전에 복사 실패 → 클립보드에 남은 저장소 주소가 대신 붙여넣어진 일)
+// - 파일이 있어도 내용이 원본 장치가 아니면 '내용이 잘못됐어요' + 고치기 화면 (공개 저장소만 확인 가능)
 // 가계부 앱과 같은 파일 (UPSTREAM만 다름)
 import { useEffect, useState } from 'react';
 
@@ -10,10 +12,18 @@ function parseRepo(raw: string) {
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
+function decodeB64(b64: string) {
+  const bin = atob(b64.replace(/\s/g, ''));
+  return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+}
+
+type State = '' | 'checking' | 'on' | 'off' | 'bad' | 'err';
+
 export function UpdateKit({ upstream, storageKey }: { upstream: string; storageKey: string }) {
   const [url, setUrl] = useState(() => localStorage.getItem(storageKey) ?? '');
-  const [state, setState] = useState<'' | 'checking' | 'on' | 'off' | 'err'>('');
-    const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<State>('');
+  const [copied, setCopied] = useState(false);
+  const [copyFail, setCopyFail] = useState(false);
   const [yml, setYml] = useState('');
   // 사파리는 버튼 누른 '그 순간'에만 복사·새 창을 허락해서, 원본 내용은 미리 받아 둔다
   useEffect(() => void fetch(`https://raw.githubusercontent.com/${upstream}/main/${FILE}`).then((r) => r.text()).then((t) => t.includes('upstream') && setYml(t)).catch(() => {}), [upstream]);
@@ -23,20 +33,47 @@ export function UpdateKit({ upstream, storageKey }: { upstream: string; storageK
     setState('checking');
     try {
       const res = await fetch(`https://api.github.com/repos/${r}/contents/${FILE}`);
-      setState(res.ok ? 'on' : res.status === 404 ? 'off' : 'err');
+      if (res.status === 404) return setState('off');
+      if (!res.ok) return setState('err');
+      const j = (await res.json()) as { content?: string };
+      const text = j.content ? decodeB64(j.content) : '';
+      // 원본 장치인지: 원본 저장소 주소와 받아 오기 명령이 들어 있어야 함
+      setState(text.includes(`github.com/${upstream}`) && text.includes('git fetch') ? 'on' : 'bad');
     } catch {
       setState('err');
     }
   };
   useEffect(() => void check(repo), []);
+  const fix = state === 'bad';
   const open = () => {
     if (!repo) return;
     if (repo.toLowerCase() === upstream.toLowerCase()) return alert('원본 주소가 아니라, 설치할 때 내 깃허브에 만들어진 저장소 주소를 넣어 주세요.');
     if (!yml) return alert('원본 파일을 아직 못 받아 왔어요. 잠시 뒤 다시 눌러 주세요.');
     localStorage.setItem(storageKey, url.trim());
-    // 깃허브가 내용을 주소에 담아 보내면 500 오류를 내서: 내용은 복사해 두고, 빈 새 파일 화면만 연다
-    navigator.clipboard.writeText(yml).then(() => setCopied(true)).catch(() => setCopied(false));
-    window.open(`https://github.com/${repo}/new/main?filename=${encodeURIComponent(FILE)}`, '_blank');
+    const target = fix ? `https://github.com/${repo}/edit/main/${FILE}` : `https://github.com/${repo}/new/main?filename=${encodeURIComponent(FILE)}`;
+    // 복사를 '먼저' 시작(창이 먼저 열리면 이 화면이 초점을 잃어 복사가 막힘) → 누른 순간 빈 창을 열어 두고(팝업 막힘 방지)
+    // → 복사가 성공했을 때만 깃허브로 보냄, 실패하면 빈 창을 닫고 알려 줌
+    let copying: Promise<void>;
+    try {
+      copying = navigator.clipboard.writeText(yml);
+    } catch (e) {
+      copying = Promise.reject(e);
+    }
+    const w = window.open('', '_blank');
+    copying
+      .then(() => {
+        setCopied(true);
+        setCopyFail(false);
+        if (w) {
+          w.opener = null;
+          w.location.href = target;
+        } else window.open(target, '_blank');
+      })
+      .catch(() => {
+        w?.close();
+        setCopied(false);
+        setCopyFail(true);
+      });
   };
   return (
     <section className="card">
@@ -45,6 +82,7 @@ export function UpdateKit({ upstream, storageKey }: { upstream: string; storageK
         <span className="spacer" />
         {state === 'on' && <span className="upd on">켜져 있어요 ✓</span>}
         {state === 'off' && <span className="upd off">꺼져 있어요</span>}
+        {state === 'bad' && <span className="upd off">내용이 잘못됐어요</span>}
         {state === 'checking' && <span className="muted small">확인 중…</span>}
       </div>
       <details className="upd-help">
@@ -52,10 +90,35 @@ export function UpdateKit({ upstream, storageKey }: { upstream: string; storageK
         <p className="muted small">새 기능이 생기면 매일 새벽 3시에 내 앱으로 받아 오는 장치. 설치할 때 이 장치가 빠지는 경우가 있어서, 아래에서 한 번만 켜 주면 됨. 적어 둔 기록은 그대로.</p>
       </details>
       <div className="row wrap" style={{ gap: 8, marginTop: 8 }}>
-        <input className="text" style={{ flex: 1, minWidth: 260 }} placeholder="내 깃허브 저장소 주소 (예: https://github.com/내아이디/stock-diary)" value={url} onChange={(e) => (setUrl(e.target.value), setState(''))} onBlur={() => check(parseRepo(url))} />
-        <button className="btn primary" disabled={!repo || state === 'on'} onClick={open}>업데이트 장치 만들기</button>
+        <input className="text" style={{ flex: 1, minWidth: 260 }} placeholder="내 깃허브 저장소 주소 (예: https://github.com/내아이디/stock-diary)" value={url} onChange={(e) => (setUrl(e.target.value), setState(''), setCopyFail(false), setCopied(false))} onBlur={() => check(parseRepo(url))} />
+        <button className="btn primary" disabled={!repo || state === 'on'} onClick={open}>{fix ? '고치러 가기' : '업데이트 장치 만들기'}</button>
       </div>
-      {repo && state !== 'on' && (
+
+      {copyFail && state !== 'on' && (
+        <div className="upd-box">
+          <b className="upd-warn">복사가 안 됐어요.</b> 깃허브 창은 아직 열지 않았어요.<br />
+          아래 <b>[내용 복사]</b>를 누르면 복사 후 깃허브 {fix ? '고치기' : '새 파일'} 화면이 열려요.
+          <div className="row wrap" style={{ gap: 8, marginTop: 8 }}>
+            <button className="btn primary" onClick={open}>내용 복사</button>
+            <span className="muted small">그래도 안 되면 아래 칸을 눌러 전체 선택 → 복사</span>
+          </div>
+          <textarea className="upd-yml" readOnly value={yml} onFocus={(e) => e.currentTarget.select()} />
+        </div>
+      )}
+
+      {fix && !copyFail && (
+        <div className="upd-box">
+          <b className="upd-warn">업데이트 파일은 있는데 내용이 달라서 작동하지 않아요.</b> (주소 같은 다른 글이 붙여넣어진 경우)
+          <ol>
+            <li><b>고치러 가기</b> → 내용 복사 + 깃허브 <b>고치기 화면</b>이 열림</li>
+            <li>안의 글 모두 지우기 (윈도우 Ctrl+A · 맥 ⌘A) → 붙여넣기 (Ctrl+V · ⌘V)</li>
+            <li>오른쪽 위 초록 <b>Commit changes…</b> → 한 번 더 초록 <b>Commit changes</b></li>
+            <li>이 화면으로 돌아와 새로고침 → '켜져 있어요 ✓'</li>
+          </ol>
+        </div>
+      )}
+
+      {repo && !fix && !copyFail && state !== 'on' && (
         <ol className="upd-steps muted small">
           <li>버튼을 누르면 내용이 <b>복사</b>되고 깃허브 새 파일 화면이 열림</li>
           <li><b className="upd-warn">바로 붙여넣지 말고</b> 아래 넓은 칸의 'Enter file contents here' 글자를 <b>먼저 한 번 클릭</b> → 그다음 <b>붙여넣기</b> (윈도우 Ctrl+V · 맥 ⌘V · 휴대폰은 길게 눌러 붙여넣기). 맨 위 파일 이름 칸은 건드리지 않기
@@ -65,7 +128,14 @@ export function UpdateKit({ upstream, storageKey }: { upstream: string; storageK
           <li>이 화면으로 돌아와 새로고침 → '켜져 있어요 ✓'</li>
         </ol>
       )}
-      {copied && state !== 'on' && <p className="muted small">✓ 내용을 복사했어요. 깃허브 화면 아래 넓은 칸을 먼저 클릭한 뒤 붙여넣기 하세요. (맨 위 이름 칸에 붙여넣으면 오류가 나요)</p>}
+      {copied && state !== 'on' && <p className="upd-ok">✓ 장치 내용 복사 완료 — 깃허브 {fix ? '고치기 화면에서 안의 글 모두 지운 뒤' : '아래 넓은 칸 먼저 클릭 후'} 붙여넣기</p>}
+
+      {state === 'off' && (
+        <details className="upd-help">
+          <summary>이미 만들었는데 '꺼져 있어요'라면?</summary>
+          <p className="muted small">비공개 저장소는 여기서 확인 불가 — 깃허브 내 저장소 › Actions 탭에 '원본에서 업데이트 받기'가 보이면 켜진 것. 깃허브 화면이 '페이지를 찾을 수 없다'로 나오면 깃허브 로그인 먼저.</p>
+        </details>
+      )}
       {state === 'err' && <p className="muted small">주소를 확인해 주세요 (깃허브에서 내 저장소 화면 주소를 그대로 복사).</p>}
     </section>
   );

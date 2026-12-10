@@ -49,7 +49,7 @@ const MOODS = ['fear', 'anxious', 'neutral', 'hope', 'greed'];
 
 interface Trade { id: number; date: string; stockId: number; name: string; currency: Cur; side: 'buy' | 'sell'; qty: number; price: number; expect: string; actual: string; reason: string; mood: string }
 type Review = { week: string; end: string; holdNote: string; judge: string; mood: string; feedback: string; buys: number; sells: number; hit: number; checked: number };
-interface Day { date: string; week: string; journal: { schedule: string; plan: string; mood: string; moodNote: string; thought: string } | null; trades: Trade[]; scenario: string; scenarioUp?: string; scenarioDown?: string; review?: Review; indices: { id: number; name: string; link: string; value: number | null; prev: number | null; prevDate: string | null; prev2?: number | null }[]; stocks: { id: number; name: string; link: string; currency: Cur; ticker: string; price: number | null; auto: boolean }[]; weekEvents?: { date: string; title: string }[]; notice?: Notice | null }
+interface Day { date: string; week: string; journal: { schedule: string; plan: string; mood: string; moodNote: string; thought: string } | null; trades: Trade[]; scenario: string; scenarioUp?: string; scenarioDown?: string; review?: Review; indices: { id: number; name: string; link: string; value: number | null; prev: number | null; prevDate: string | null; prev2?: number | null }[]; stocks: { id: number; name: string; link: string; currency: Cur; ticker: string; price: number | null; auto: boolean; prev?: number | null; prevDate?: string | null; prev2?: number | null }[]; weekEvents?: { date: string; title: string }[]; notice?: Notice | null }
 type Notice = { title: string; start: string; end: string; allowed: string; banned: string; memo: string };
 type Pocket = { deposit: number; cash: number; stockValue: number; total: number };
 type HeldStock = { id: number; name: string; link: string; currency: Cur; ticker: string; qty: number; avg: number; cost: number; first: string | null; realized: number; last: { date: string; value: number } | null; value: number; stop: Stop | null; watchFrom: string | null; watch: { from: string | null; base: { date: string; value: number } | null; traded: boolean } | null };
@@ -143,7 +143,8 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
         const nf = { schedule: x.journal?.schedule ?? '', plan: x.journal?.plan ?? '', mood: x.journal?.mood ?? '', moodNote: x.journal?.moodNote ?? '', thought: x.journal?.thought ?? '', scenario: x.scenario, scenarioUp: x.scenarioUp ?? '', scenarioDown: x.scenarioDown ?? '', rvHold: x.review?.holdNote ?? '', rvJudge: x.review?.judge ?? '', rvMood: x.review?.mood ?? '', rvFeedback: x.review?.feedback ?? '' };
         setF(nf);
         const ni = Object.fromEntries(x.indices.map((i) => [i.id, i.value?.toString() ?? '']));
-        const np = Object.fromEntries(x.stocks.map((s) => [s.id, s.price?.toString() ?? '']));
+        // 종목 값은 쉼표 넣어 보여 줌 (11670 → 11,670) — 저장할 때 서버가 쉼표를 빼고 읽음
+        const np = Object.fromEntries(x.stocks.map((s) => [s.id, s.price != null ? fmt(s.price) : '']));
         setIv(ni);
         setPv(np);
         setSaved(JSON.stringify([nf, ni, np]));
@@ -352,9 +353,23 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
                 <label key={s.id} className="ib">
                   {s.qty === 0 && <button className="ib-x" title="관심 종목에서 빼기" onClick={(e) => { e.preventDefault(); void dropStock(s); }}>×</button>}
                   <a href={naver(s)} target="_blank" rel="noreferrer" title="네이버 증권에서 보기">{s.name}</a>
-                  <input className="text" inputMode="decimal" placeholder={s.currency === 'USD' ? '$ 현재가' : '현재가'} value={pv[s.id] ?? ''} onChange={(e) => setPv({ ...pv, [s.id]: e.target.value })} />
-                  {d.stocks.find((x) => x.id === s.id)?.auto && String(d.stocks.find((x) => x.id === s.id)?.price ?? '') === (pv[s.id] ?? '') && <span className="muted small" title="장 끝난 값을 저절로 불러왔어요">자동</span>}
-                  {s.qty > 0 && pv[s.id] ? <Chg now={Number(String(pv[s.id]).replace(/,/g, ''))} before={s.avg} /> : <span className="muted small">{s.qty > 0 ? `${fmt(s.qty)}주` : '관심'}</span>}
+                  {(() => {
+                    // 지수 칸과 같은 방식: 값이 있으면 직전 종가 대비 ▲▼, 아직 없으면(미국 종목은 다음 날 아침) 흐린 글씨로 직전 종가와 그날 등락
+                    const ds = d.stocks.find((x) => x.id === s.id);
+                    const now = Number(String(pv[s.id] ?? '').replace(/,/g, ''));
+                    return (
+                      <>
+                        <input className="text" inputMode="decimal" placeholder={ds?.prev != null ? fmt(ds.prev) : s.currency === 'USD' ? '$ 현재가' : '현재가'} value={pv[s.id] ?? ''} onChange={(e) => setPv({ ...pv, [s.id]: e.target.value })} />
+                        <span className="small" style={{ textAlign: 'right', paddingRight: 4 }}>
+                          {pv[s.id] && now ? <Chg now={now} before={ds?.prev} /> : ds?.prevDate ? <span className="muted">{md(ds.prevDate, false)} <span className="chg-old"><Chg now={ds.prev!} before={ds.prev2} /></span></span> : ' '}
+                        </span>
+                        <span className="muted small">
+                          {ds?.auto && ds.price === now && <span title="장 끝난 값을 저절로 불러왔어요">자동 · </span>}
+                          {s.qty > 0 ? <>{fmt(s.qty)}주{pv[s.id] && now && s.avg ? <> · 수익 <Chg now={now} before={s.avg} /></> : null}</> : '관심'}
+                        </span>
+                      </>
+                    );
+                  })()}
                 </label>
               ))}
             </div>

@@ -376,7 +376,8 @@ export async function saveNotice(env: Env, b: Record<string, unknown>) {
 const MOODS = ['', 'fear', 'anxious', 'neutral', 'hope', 'greed'];
 export async function journalDay(env: Env, dateRaw: unknown) {
   const date = isDate(dateRaw) ? dateRaw : today();
-  const [j, trades, sc, idx, vals, prevVals, stocks, prices, recent] = await Promise.all([
+  const since30 = new Date(Date.parse(`${date}T00:00:00Z`) - 30 * 86400e3).toISOString().slice(0, 10);
+  const [j, trades, sc, idx, vals, prevVals, stocks, prices, recent, recentPx] = await Promise.all([
     first(env, 'SELECT * FROM journals WHERE date = ?', [date], (r) => ({ schedule: String(r.schedule), plan: String(r.plan), mood: String(r.mood), moodNote: String(r.mood_note), thought: String(r.thought) })),
     all(env, 'SELECT t.*, s.name, s.currency FROM trades t JOIN stocks s ON s.id = t.stock_id WHERE t.date = ? ORDER BY t.id', [date], toTrade),
     first(env, 'SELECT body, up, down FROM scenarios WHERE week = ?', [weekOf(date)], (r) => ({ body: String(r.body), up: String(r.up ?? ''), down: String(r.down ?? '') })),
@@ -386,8 +387,16 @@ export async function journalDay(env: Env, dateRaw: unknown) {
     all(env, 'SELECT * FROM stocks WHERE hidden = 0 ORDER BY sort, id', [], toStock),
     all(env, 'SELECT stock_id, value, auto FROM prices WHERE date = ?', [date], (r) => [Number(r.stock_id), { value: Number(r.value), auto: Number(r.auto ?? 0) === 1 }] as const),
     // 최근 값의 등락(그 전 값 대비)을 보여 주려고 — 그날 값이 아직 없을 때 회색 칸에 씀
-    all(env, 'SELECT item_id, value FROM econ_values WHERE date < ? AND date >= ? ORDER BY date DESC', [date, new Date(Date.parse(`${date}T00:00:00Z`) - 30 * 86400e3).toISOString().slice(0, 10)], (r) => [Number(r.item_id), Number(r.value)] as const),
+    all(env, 'SELECT item_id, value FROM econ_values WHERE date < ? AND date >= ? ORDER BY date DESC', [date, since30], (r) => [Number(r.item_id), Number(r.value)] as const),
+    // 종목도 지수처럼: 직전 종가(어제 대비 등락용)와 그 전 종가(그날 값이 아직 없을 때 흐린 칸의 등락용)
+    all(env, 'SELECT stock_id, value, date FROM prices WHERE date < ? AND date >= ? ORDER BY date DESC', [date, since30], (r) => ({ id: Number(r.stock_id), value: Number(r.value), date: String(r.date) })),
   ]);
+  const sPrev = new Map<number, { value: number; date: string }>();
+  const sPrev2 = new Map<number, number>();
+  for (const r of recentPx) {
+    if (!sPrev.has(r.id)) sPrev.set(r.id, { value: r.value, date: r.date });
+    else if (!sPrev2.has(r.id)) sPrev2.set(r.id, r.value);
+  }
   const prev2 = new Map<number, number>();
   const seen = new Set<number>();
   for (const [id, val] of recent) {
@@ -414,7 +423,7 @@ export async function journalDay(env: Env, dateRaw: unknown) {
     weekEvents,
     notice: await getNotice(env),
     indices: idx.map((i) => ({ ...i, value: v.get(i.id) ?? null, prev: p.get(i.id)?.value ?? null, prevDate: p.get(i.id)?.date ?? null, prev2: prev2.get(i.id) ?? null })),
-    stocks: stocks.map((s) => ({ ...s, price: pr.get(s.id)?.value ?? null, auto: pr.get(s.id)?.auto ?? false })),
+    stocks: stocks.map((s) => ({ ...s, price: pr.get(s.id)?.value ?? null, auto: pr.get(s.id)?.auto ?? false, prev: sPrev.get(s.id)?.value ?? null, prevDate: sPrev.get(s.id)?.date ?? null, prev2: sPrev2.get(s.id) ?? null })),
   };
 }
 

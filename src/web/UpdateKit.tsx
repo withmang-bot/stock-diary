@@ -19,6 +19,12 @@ function decodeB64(b64: string) {
 
 type State = '' | 'checking' | 'on' | 'off' | 'bad' | 'err';
 
+// 앱 주소 stock-diary.○○○.workers.dev 의 ○○○ = 클라우드플레어 아이디. 깃허브 아이디 자리에 이걸 넣는 실수가 가장 흔해서 알아봄
+function cloudflareId() {
+  const p = location.hostname.toLowerCase().split('.');
+  return p.length === 4 && p[2] === 'workers' && p[3] === 'dev' ? p[1] : '';
+}
+
 export function UpdateKit({ upstream, storageKey }: { upstream: string; storageKey: string }) {
   const [url, setUrl] = useState(() => localStorage.getItem(storageKey) ?? '');
   const [state, setState] = useState<State>('');
@@ -45,6 +51,9 @@ export function UpdateKit({ upstream, storageKey }: { upstream: string; storageK
   };
   useEffect(() => void check(repo), []);
   const fix = state === 'bad';
+  // 넣은 아이디가 앱 주소 속 아이디와 같고 그 저장소가 없을 때만 (두 아이디가 우연히 같은 분은 저장소가 있으니 안 뜸)
+  const cfId = cloudflareId();
+  const cfMistake = state === 'off' && !!cfId && repo?.split('/')[0].toLowerCase() === cfId;
   const open = () => {
     if (!repo) return;
     if (repo.toLowerCase() === upstream.toLowerCase()) return alert('원본 주소가 아니라, 설치할 때 내 깃허브에 만들어진 저장소 주소를 넣어 주세요.');
@@ -90,9 +99,16 @@ export function UpdateKit({ upstream, storageKey }: { upstream: string; storageK
         <p className="muted small">새 기능이 생기면 매일 새벽 3시에 내 앱으로 받아 오는 장치. 설치할 때 이 장치가 빠지는 경우가 있어서, 아래에서 한 번만 켜 주면 됨. 적어 둔 기록은 그대로.</p>
       </details>
       <div className="row wrap" style={{ gap: 8, marginTop: 8 }}>
-        <input className="text" style={{ flex: 1, minWidth: 260 }} placeholder="내 깃허브 저장소 주소 (예: https://github.com/내아이디/stock-diary)" value={url} onChange={(e) => (setUrl(e.target.value), setState(''), setCopyFail(false), setCopied(false))} onBlur={() => check(parseRepo(url))} />
-        <button className="btn primary" disabled={!repo || state === 'on'} onClick={open}>{fix ? '고치러 가기' : '업데이트 장치 만들기'}</button>
+        <input className="text" style={{ flex: 1, minWidth: 260 }} placeholder="내 깃허브 저장소 주소 (예: https://github.com/깃허브아이디/stock-diary)" value={url} onChange={(e) => (setUrl(e.target.value), setState(''), setCopyFail(false), setCopied(false))} onBlur={() => check(parseRepo(url))} />
+        <button className="btn primary" disabled={!repo || state === 'on' || cfMistake} onClick={open}>{fix ? '고치러 가기' : '업데이트 장치 만들기'}</button>
       </div>
+
+      {cfMistake && (
+        <div className="upd-box">
+          <b className="upd-warn">이건 앱 주소 속 아이디(클라우드플레어 아이디)예요.</b> 여기에는 <b>깃허브 아이디</b>를 넣어 주세요.<br />
+          깃허브 아이디 확인: <a href="https://github.com" target="_blank" rel="noreferrer">github.com</a> 첫 화면 <b>Welcome to GitHub, ○○○</b> 의 ○○○
+        </div>
+      )}
 
       {copyFail && state !== 'on' && (
         <div className="upd-box">
@@ -118,7 +134,7 @@ export function UpdateKit({ upstream, storageKey }: { upstream: string; storageK
         </div>
       )}
 
-      {repo && !fix && !copyFail && state !== 'on' && (
+      {repo && !fix && !copyFail && !cfMistake && state !== 'on' && (
         <ol className="upd-steps muted small">
           <li>버튼을 누르면 내용이 <b>복사</b>되고 깃허브 새 파일 화면이 열림</li>
           <li><b className="upd-warn">바로 붙여넣지 말고</b> 아래 넓은 칸의 'Enter file contents here' 글자를 <b>먼저 한 번 클릭</b> → 그다음 <b>붙여넣기</b> (윈도우 Ctrl+V · 맥 ⌘V · 휴대폰은 길게 눌러 붙여넣기). 맨 위 파일 이름 칸은 건드리지 않기
@@ -130,7 +146,7 @@ export function UpdateKit({ upstream, storageKey }: { upstream: string; storageK
       )}
       {copied && state !== 'on' && <p className="upd-ok">✓ 장치 내용 복사 완료 — 깃허브 {fix ? '고치기 화면에서 안의 글 모두 지운 뒤' : '아래 넓은 칸 먼저 클릭 후'} 붙여넣기</p>}
 
-      {state === 'off' && (
+      {state === 'off' && !cfMistake && (
         <details className="upd-help">
           <summary>이미 만들었는데 '꺼져 있어요'라면?</summary>
           <p className="muted small">비공개 저장소는 여기서 확인 불가 — 깃허브 내 저장소 › Actions 탭에 '원본에서 업데이트 받기'가 보이면 켜진 것. 깃허브 화면이 '페이지를 찾을 수 없다'로 나오면 깃허브 로그인 먼저.</p>

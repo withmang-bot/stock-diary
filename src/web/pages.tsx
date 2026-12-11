@@ -1,5 +1,5 @@
 // 모의투자 일지 화면들: 일지 · 보유 종목 · 거래 모아 보기 · 달력 · 카페 이미지 · 설정
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 const mi = <T,>(path: string, body?: unknown) => api<T>(A + path, body);
 import { copyImage, saveImages } from './imageSave';
@@ -455,7 +455,7 @@ function TradeForm({ date, trade, stocks, close, saved, toast }: { date: string;
         <div className="fg">
           <label>종목<input className="text" list="stocklist" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="예: KODEX200" /></label>
           <datalist id="stocklist">{stocks.map((s) => <option key={s.id} value={s.name} />)}</datalist>
-          <label>날짜<input className="text" type="date" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} /></label>
+          <label>날짜<DatePick required right value={f.date} onChange={(v) => setF({ ...f, date: v })} /></label>
           <label>대응<Pills value={f.side} set={(v) => setF({ ...f, side: (v || f.side) as 'buy' | 'sell' })} opts={['buy', 'sell']} labels={{ buy: '매수', sell: '매도' }} /></label>
           <label>예상<Pills value={f.expect} set={(v) => setF({ ...f, expect: v })} opts={['up', 'down', 'flat']} labels={DIR} /></label>
           <label>실제<Pills value={f.actual} set={(v) => setF({ ...f, actual: v })} opts={['up', 'down', 'flat']} labels={DIR} /></label>
@@ -527,7 +527,7 @@ function NoticeBox({ n0, toast }: { n0: Notice | null; toast: Toast }) {
   );
 }
 // 큼직한 날짜 고르기 (브라우저 기본 달력이 너무 작아서): 누르면 아래로 한 달 달력이 펼쳐짐
-function DatePick({ value, onChange, placeholder = '날짜 고르기', near = '' }: { value: string; onChange: (v: string) => void; placeholder?: string; near?: string }) {
+function DatePick({ value, onChange, placeholder = '날짜 고르기', near = '', required = false, right = false }: { value: string; onChange: (v: string) => void; placeholder?: string; near?: string; required?: boolean; right?: boolean }) {
   const [open, setOpen] = useState(false);
   const [ym, setYm] = useState(() => (value || todayKST()).slice(0, 7));
   const box = useRef<HTMLDivElement>(null);
@@ -547,7 +547,7 @@ function DatePick({ value, onChange, placeholder = '날짜 고르기', near = ''
     <div className="dp" ref={box}>
       <button type="button" className={`text dp-btn ${value ? '' : 'empty'}`} onClick={() => (setYm((value || near || todayKST()).slice(0, 7)), setOpen(!open))}>{value ? `${value.slice(0, 4)}년 ${md(value)}` : placeholder}</button>
       {open && (
-        <div className="dp-pop">
+        <div className={`dp-pop ${right ? 'r' : ''}`}>
           <div className="dp-h">
             <button type="button" onClick={() => move(-1)}>◀</button>
             <b>{y}년 {m}월</b>
@@ -561,7 +561,7 @@ function DatePick({ value, onChange, placeholder = '날짜 고르기', near = ''
           </div>
           <div className="dp-f">
             <button type="button" onClick={() => (onChange(todayKST()), setOpen(false))}>오늘</button>
-            {value && <button type="button" onClick={() => (onChange(''), setOpen(false))}>지우기</button>}
+            {value && !required && <button type="button" onClick={() => (onChange(''), setOpen(false))}>지우기</button>}
           </div>
         </div>
       )}
@@ -988,21 +988,93 @@ export function CalendarPage() {
 }
 
 // ---------- 카페 이미지 ----------
+type WeekData = { week: string; end: string; trades: Trade[]; days: { date: string; mood: string; moodNote: string; thought: string }[]; scenario: string; scenarioUp: string; scenarioDown: string; review: Review; indices: { id: number; name: string; value: number | null; prev: number | null }[] };
+type TradeRow = Trade & { n: number };
+/** 같은 날·같은 종목·같은 매수/매도는 한 줄로 (예상·실제·심리가 다르거나 사유가 서로 다르게 적혀 있으면 따로) — 수량은 더하고 가격은 수량 반영 평균 */
+function groupTrades(ts: Trade[]): TradeRow[] {
+  const out: TradeRow[] = [];
+  const key = (t: Trade) => [t.date, t.stockId, t.side, t.expect, t.actual, t.mood].join('|');
+  for (const t of ts) {
+    // 사유를 비워 둔 매매는 같은 묶음에 합침 (첫 매매에만 사유를 적는 경우가 많아서) — 둘 다 적혀 있고 다르면 따로
+    const why = t.reason.trim();
+    const g = out.find((o) => key(o) === key(t) && (!o.reason.trim() || !why || o.reason.trim() === why));
+    if (!g) {
+      out.push({ ...t, n: 1 });
+      continue;
+    }
+    if (!g.reason.trim()) g.reason = t.reason;
+    const qty = g.qty + t.qty;
+    g.price = qty ? (g.price * g.qty + t.price * t.qty) / qty : g.price;
+    g.qty = qty;
+    g.n += 1;
+  }
+  return out;
+}
+/** 12/11 (금) */
+const sd = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))} (${WEEK[new Date(`${d}T00:00:00Z`).getUTCDay()]})`;
+function CafeTrades({ trades, week, hideAmt, hideQty }: { trades: Trade[]; week: boolean; hideAmt: boolean; hideQty: boolean }) {
+  const rows = groupTrades(trades);
+  const cols = 7; // 날짜(한 주) 또는 심리(하루) 한 칸 + 종목·예상·실제·대응·수량·가격
+  return (
+    <table className="tbl sm cf-tbl">
+      <thead><tr>{week && <th>날짜</th>}<th>종목</th><th>예상</th><th>실제</th><th>대응</th><th className="r">수량</th><th className="r">가격</th>{!week && <th>심리</th>}</tr></thead>
+      <tbody>
+        {rows.map((t, i) => {
+          const newDay = week && (i === 0 || rows[i - 1].date !== t.date);
+          const why = t.reason.trim();
+          const price = t.currency === 'USD' ? Math.round(t.price * 100) / 100 : Math.round(t.price);
+          return (
+            <Fragment key={t.id}>
+              <tr className={`${newDay && i > 0 ? 'dstart' : ''} ${why ? 'hassub' : ''}`}>
+                {week && <td className="muted">{newDay ? sd(t.date) : ''}</td>}
+                <td><b>{t.name}</b></td>
+                <td>{DIR[t.expect] ?? ''}</td>
+                <td>{DIR[t.actual] ?? ''}</td>
+                <td><span className={`pill on ${t.side}`}>{t.side === 'buy' ? '매수' : '매도'}</span>{t.n > 1 && <span className="cf-cnt">{t.n}번 나눠</span>}</td>
+                <td className="r">{hideQty ? '•••' : fmt(t.qty)}</td>
+                <td className="r">{hideAmt ? '•••' : px(price, t.currency)}</td>
+                {!week && <td>{t.mood && <span className={`pill on ${t.mood}`}>{MOOD[t.mood]}</span>}</td>}
+              </tr>
+              {why && (
+                <tr className="cf-sub">
+                  {week && <td />}
+                  <td colSpan={week ? cols - 1 : cols}><span className="cf-why"><span className="cf-why-tag">사유</span>{why}</span></td>
+                </tr>
+              )}
+            </Fragment>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+function CafeScenario({ s, up, down }: { s: string; up: string; down: string }) {
+  if (!s && !up && !down) return null;
+  return <div className="cf-box"><div className="cf-lab">이번 주 시나리오</div>{s && <p className="cp">{s}</p>}{up && <p className="cp"><span className="up">▲</span> {up}</p>}{down && <p className="cp"><span className="down">▼</span> {down}</p>}</div>;
+}
 export function CafePage({ date, toast }: { date: string | null; toast: Toast }) {
   const day = date ?? todayKST();
+  const [mode, setMode] = useState<'day' | 'week'>(localStorage.getItem('mi_cafe_mode') === 'week' ? 'week' : 'day');
   const [d, setD] = useState<Day | null>(null);
+  const [w, setW] = useState<WeekData | null>(null);
   const [acc, setAcc] = useState<Account | null>(null);
   const [hideAmt, setHideAmt] = useState(localStorage.getItem('mi_hide_amt') === '1');
   const [hideQty, setHideQty] = useState(localStorage.getItem('mi_hide_qty') === '1');
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => void Promise.all([mi<Day>(`/journal?date=${day}`), mi<Account>('/account')]).then(([x, a]) => (setD(x), setAcc(a))), [day]);
-  if (!d || !acc) return <div className="loading">불러오는 중…</div>;
+  useEffect(() => void Promise.all([mi<Day>(`/journal?date=${day}`), mi<WeekData>(`/journal-week?date=${day}`), mi<Account>('/account')]).then(([x, y, a]) => (setD(x), setW(y), setAcc(a))), [day]);
+  if (!d || !w || !acc) return <div className="loading">불러오는 중…</div>;
   const set = (k: string, v: boolean, f: (b: boolean) => void) => (f(v), localStorage.setItem(k, v ? '1' : '0'));
+  const pickMode = (m: 'day' | 'week') => (setMode(m), localStorage.setItem('mi_cafe_mode', m));
+  const isWeek = mode === 'week';
   const shownIdx = d.indices.filter((i) => i.value != null);
+  const weekIdx = w.indices.filter((i) => i.value != null);
+  const rv = w.review;
+  const hasReview = !!(rv.holdNote || rv.feedback || rv.judge || rv.mood);
+  const fileName = isWeek ? `모의투자주간일지_${w.week}.png` : `모의투자일지_${day}.png`;
   const save = async () => {
     if (!ref.current) return;
     try {
-      await saveImages([{ el: ref.current, name: `모의투자일지_${day}.png` }]);
+      await saveImages([{ el: ref.current, name: fileName }]);
     } catch (e) {
       toast((e as Error).message, true);
     }
@@ -1021,8 +1093,12 @@ export function CafePage({ date, toast }: { date: string | null; toast: Toast })
       <section className="card">
         <div className="row wrap">
           <h3 style={{ margin: 0 }}>카페 인증 이미지</h3>
-          <span className="muted small">그날 일지 한 장만</span>
-          <input className="text short" type="date" value={day} onChange={(e) => (location.hash = `${H}/cafe?date=${e.target.value}`)} />
+          <span className="seg">
+            <button className={!isWeek ? 'on' : ''} onClick={() => pickMode('day')}>하루</button>
+            <button className={isWeek ? 'on' : ''} onClick={() => pickMode('week')}>한 주</button>
+          </span>
+          <DatePick required value={day} onChange={(v) => (location.hash = `${H}/cafe?date=${v}`)} />
+          <span className="muted small">{isWeek ? `${md(w.week, false)} ~ ${md(w.end, false)} 한 장에` : '그날 일지 한 장만'}</span>
           <span className="spacer" />
           <label className="chk"><input type="checkbox" checked={hideAmt} onChange={(e) => set('mi_hide_amt', e.target.checked, setHideAmt)} /> 금액 가리기</label>
           <label className="chk"><input type="checkbox" checked={hideQty} onChange={(e) => set('mi_hide_qty', e.target.checked, setHideQty)} /> 수량 가리기</label>
@@ -1031,39 +1107,89 @@ export function CafePage({ date, toast }: { date: string | null; toast: Toast })
         </div>
       </section>
       <div className="cafe-wrap">
-        <div className="cafe" ref={ref}>
-          <div className="row cf-head">
-            <b className="ct">{md(day)} 모의투자 일지</b>
-            <span className="spacer" />
-            <span className="cf-acc">누적 <AccLine a={acc} withTotal={false} /></span>
-          </div>
-          {shownIdx.length > 0 && (
-            <div className="cf-idx">{shownIdx.map((i) => <span key={i.id}>{i.name} <b>{fmt(i.value!)}</b> <Chg now={i.value!} before={i.prev} /></span>)}</div>
-          )}
-          {(d.scenario || d.scenarioUp || d.scenarioDown) && <div className="cf-box"><div className="cf-lab">이번 주 시나리오</div>{d.scenario && <p className="cp">{d.scenario}</p>}{d.scenarioUp && <p className="cp"><span className="up">▲</span> {d.scenarioUp}</p>}{d.scenarioDown && <p className="cp"><span className="down">▼</span> {d.scenarioDown}</p>}</div>}
-          {(d.journal?.schedule || d.journal?.plan) && (
-            <div className="cf-two">
-              {d.journal?.schedule && <div className="cf-box"><div className="cf-lab">주요 일정</div><p className="cp">{d.journal.schedule}</p></div>}
-              {d.journal?.plan && <div className="cf-box"><div className="cf-lab">매매 계획</div><p className="cp">{d.journal.plan}</p></div>}
-            </div>
-          )}
-          <div className="cf-box">
-            <div className="row">
-              <div className="cf-lab" style={{ margin: 0 }}>매매</div>
+        {isWeek ? (
+          <div className="cafe" ref={ref}>
+            <div className="row cf-head">
+              <b className="ct">{md(w.week, false)} ~ {md(w.end, false)} 모의투자 주간 일지</b>
               <span className="spacer" />
-              {(d.journal?.mood || d.journal?.moodNote) && <span className="cf-day">오늘의 심리</span>}
-              {d.journal?.mood && <span className={`pill on ${d.journal.mood}`}>{MOOD[d.journal.mood]}</span>}
-              {d.journal?.moodNote && <span className="cf-mood">{d.journal.moodNote}</span>}
+              <span className="cf-acc">누적 <AccLine a={acc} withTotal={false} /></span>
             </div>
-            {d.trades.length ? (
-              <table className="tbl sm">
-                <thead><tr><th>종목</th><th>예상</th><th>실제</th><th>대응</th><th className="r">수량</th><th className="r">가격</th><th>사유</th><th>심리</th></tr></thead>
-                <tbody>{d.trades.map((t) => <tr key={t.id}><td><b>{t.name}</b></td><td>{DIR[t.expect] ?? ''}</td><td>{DIR[t.actual] ?? ''}</td><td><span className={`pill on ${t.side}`}>{t.side === 'buy' ? '매수' : '매도'}</span></td><td className="r">{hideQty ? '•••' : fmt(t.qty)}</td><td className="r">{hideAmt ? '•••' : px(t.price, t.currency)}</td><td className="muted">{t.reason}</td><td>{t.mood && <span className={`pill on ${t.mood}`}>{MOOD[t.mood]}</span>}</td></tr>)}</tbody>
-              </table>
-            ) : <p className="cp muted" style={{ marginTop: 6 }}>관망</p>}
+            {weekIdx.length > 0 && <div className="cf-idx"><span>한 주 동안</span>{weekIdx.map((i) => <span key={i.id}>{i.name} <b>{fmt(i.value!)}</b> <Chg now={i.value!} before={i.prev} /></span>)}</div>}
+            <CafeScenario s={w.scenario} up={w.scenarioUp} down={w.scenarioDown} />
+            <div className="cf-box">
+              <div className="row">
+                <div className="cf-lab" style={{ margin: 0 }}>이번 주 매매</div>
+                <span className="spacer" />
+                {w.trades.length > 0 && <span className="cf-day">매수 {rv.buys} · 매도 {rv.sells}{rv.checked ? ` · 예상 맞힘 ${rv.hit}/${rv.checked}` : ''}</span>}
+              </div>
+              {w.trades.length ? <CafeTrades trades={w.trades} week hideAmt={hideAmt} hideQty={hideQty} /> : <p className="cp muted" style={{ marginTop: 6 }}>관망</p>}
+            </div>
+            {w.days.length > 0 && (
+              <div className="cf-box">
+                <div className="cf-lab">날마다 적은 것</div>
+                <div className="cf-dl">
+                  {w.days.map((x) => (
+                    <Fragment key={x.date}>
+                      <div className="cf-dd">{sd(x.date)}</div>
+                      <div className="cf-dt">
+                        {(x.mood || x.moodNote) && <div className="row">{x.mood && <span className={`pill on ${x.mood}`}>{MOOD[x.mood]}</span>}{x.moodNote && <span className="cf-mood">{x.moodNote}</span>}</div>}
+                        {x.thought && <p className="cp">{x.thought}</p>}
+                      </div>
+                    </Fragment>
+                  ))}
+                </div>
+              </div>
+            )}
+            {hasReview && (
+              <div className="cf-box">
+                <div className="cf-lab">이번 주 돌아보기</div>
+                <div className="cf-two" style={{ marginTop: 6 }}>
+                  <div>
+                    <div className="row cf-day" style={{ marginBottom: 3, minHeight: 24 }}>계좌 점검 · 보유·매도 결정의 근거</div>
+                    <p className="cp">{rv.holdNote || <span className="muted">—</span>}</p>
+                  </div>
+                  <div>
+                    <div className="row" style={{ gap: 6, marginBottom: 3, minHeight: 24 }}>
+                      <span className="cf-day">피드백</span>
+                      {rv.judge && <span className={`pill on ${rv.judge}`}>{rv.judge === 'o' ? '판단 맞음' : '판단 틀림'}</span>}
+                      {rv.mood && <span className={`pill on ${rv.mood}`}>{rv.mood === 'keep' ? '심리 지킴' : '심리 흔들림'}</span>}
+                    </div>
+                    <p className="cp">{rv.feedback || <span className="muted">—</span>}</p>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
-          {d.journal?.thought && <div className="cf-box"><div className="cf-lab">그날의 생각</div><p className="cp">{d.journal.thought}</p></div>}
-        </div>
+        ) : (
+          <div className="cafe" ref={ref}>
+            <div className="row cf-head">
+              <b className="ct">{md(day)} 모의투자 일지</b>
+              <span className="spacer" />
+              <span className="cf-acc">누적 <AccLine a={acc} withTotal={false} /></span>
+            </div>
+            {shownIdx.length > 0 && (
+              <div className="cf-idx">{shownIdx.map((i) => <span key={i.id}>{i.name} <b>{fmt(i.value!)}</b> <Chg now={i.value!} before={i.prev} /></span>)}</div>
+            )}
+            <CafeScenario s={d.scenario} up={d.scenarioUp ?? ''} down={d.scenarioDown ?? ''} />
+            {(d.journal?.schedule || d.journal?.plan) && (
+              <div className="cf-two">
+                {d.journal?.schedule && <div className="cf-box"><div className="cf-lab">주요 일정</div><p className="cp">{d.journal.schedule}</p></div>}
+                {d.journal?.plan && <div className="cf-box"><div className="cf-lab">매매 계획</div><p className="cp">{d.journal.plan}</p></div>}
+              </div>
+            )}
+            <div className="cf-box">
+              <div className="row">
+                <div className="cf-lab" style={{ margin: 0 }}>매매</div>
+                <span className="spacer" />
+                {(d.journal?.mood || d.journal?.moodNote) && <span className="cf-day">오늘의 심리</span>}
+                {d.journal?.mood && <span className={`pill on ${d.journal.mood}`}>{MOOD[d.journal.mood]}</span>}
+                {d.journal?.moodNote && <span className="cf-mood">{d.journal.moodNote}</span>}
+              </div>
+              {d.trades.length ? <CafeTrades trades={d.trades} week={false} hideAmt={hideAmt} hideQty={hideQty} /> : <p className="cp muted" style={{ marginTop: 6 }}>관망</p>}
+            </div>
+            {d.journal?.thought && <div className="cf-box"><div className="cf-lab">그날의 생각</div><p className="cp">{d.journal.thought}</p></div>}
+          </div>
+        )}
       </div>
     </>
   );
@@ -1143,7 +1269,7 @@ export function SettingsPage({ toast, prefs, setPrefs, part = 'mock' }: { toast:
         <p className="muted small">모의투자 시작 금액을 넣어 주세요. 해외 주식도 하면 해외(달러) 계좌에 따로 넣어요. 중간에 돈을 더 넣거나 뺀 것도 여기 적으면, 수익률은 넣은 돈을 빼고 계산해요. 뺄 때는 앞에 -를 붙여요.</p>
         <div className="row wrap">
           <span className="seg">{(['KRW', 'USD'] as const).map((c) => <button key={c} className={cash.currency === c ? 'on' : ''} onClick={() => setCash({ ...cash, currency: c })}>{CUR_NAME[c]}</button>)}</span>
-          <input className="text short" type="date" value={cash.date} onChange={(e) => setCash({ ...cash, date: e.target.value })} />
+          <DatePick required value={cash.date} onChange={(v) => setCash({ ...cash, date: v })} />
           <input className="text short" inputMode="numeric" placeholder={cash.currency === 'USD' ? '달러 (예: 500,000)' : '금액 (예: 50,000,000)'} value={cash.amount} onChange={(e) => setCash({ ...cash, amount: e.target.value })} />
           <input className="text short" placeholder={a.started ? '메모 (예: 추가 입금)' : '메모 (예: 시작 금액)'} value={cash.memo} onChange={(e) => setCash({ ...cash, memo: e.target.value })} />
           <button className="btn primary" onClick={() => call('/cash', cash, '적었어요').then(() => setCash({ ...cash, amount: '', memo: '' }))}>넣기</button>

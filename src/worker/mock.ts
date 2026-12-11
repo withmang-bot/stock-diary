@@ -470,6 +470,30 @@ export async function saveScenario(env: Env, week: string, body: unknown, upRaw?
   else await run(env, 'INSERT INTO scenarios (week, body, up, down, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(week) DO UPDATE SET body = excluded.body, up = excluded.up, down = excluded.down, updated_at = excluded.updated_at', [week, t, up, down, Date.now()]);
 }
 
+// ---------- 카페 이미지 · 한 주 (그 주 매매·날마다 적은 것·돌아보기 모아서) ----------
+export async function journalWeek(env: Env, dateRaw: unknown) {
+  const date = isDate(dateRaw) ? dateRaw : today();
+  const mon = weekOf(date);
+  const sun = new Date(Date.parse(`${mon}T00:00:00Z`) + 6 * 86400e3).toISOString().slice(0, 10);
+  const [trades, days, sc, idx, lastIn, lastBefore] = await Promise.all([
+    all(env, 'SELECT t.*, s.name, s.currency FROM trades t JOIN stocks s ON s.id = t.stock_id WHERE t.date BETWEEN ? AND ? ORDER BY t.date, t.id', [mon, sun], toTrade),
+    all(env, "SELECT date, mood, mood_note, thought FROM journals WHERE date BETWEEN ? AND ? AND (mood <> '' OR mood_note <> '' OR thought <> '') ORDER BY date", [mon, sun], (r) => ({ date: String(r.date), mood: String(r.mood), moodNote: String(r.mood_note), thought: String(r.thought) })),
+    first(env, 'SELECT body, up, down FROM scenarios WHERE week = ?', [mon], (r) => ({ body: String(r.body), up: String(r.up ?? ''), down: String(r.down ?? '') })),
+    indexItems(env),
+    // 지수: 그 주 마지막 값 vs 그 주 시작 전 마지막 값 (한 주 동안 등락)
+    all(env, 'SELECT v.item_id, v.value FROM econ_values v JOIN (SELECT item_id, MAX(date) d FROM econ_values WHERE date BETWEEN ? AND ? GROUP BY item_id) m ON m.item_id = v.item_id AND m.d = v.date', [mon, sun], (r) => [Number(r.item_id), Number(r.value)] as const),
+    all(env, 'SELECT v.item_id, v.value FROM econ_values v JOIN (SELECT item_id, MAX(date) d FROM econ_values WHERE date < ? GROUP BY item_id) m ON m.item_id = v.item_id AND m.d = v.date', [mon], (r) => [Number(r.item_id), Number(r.value)] as const),
+  ]);
+  const now = new Map(lastIn);
+  const before = new Map(lastBefore);
+  return {
+    week: mon, end: sun, trades, days,
+    scenario: sc?.body ?? '', scenarioUp: sc?.up ?? '', scenarioDown: sc?.down ?? '',
+    review: await weekReview(env, mon),
+    indices: idx.map((i) => ({ id: i.id, name: i.name, value: now.get(i.id) ?? null, prev: before.get(i.id) ?? null })),
+  };
+}
+
 // ---------- 이번 주 돌아보기 (계좌 점검 · 피드백) ----------
 export async function weekReview(env: Env, week: string) {
   const sun = new Date(Date.parse(`${week}T00:00:00Z`) + 6 * 86400e3).toISOString().slice(0, 10);

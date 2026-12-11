@@ -97,7 +97,7 @@ textarea.text { resize: vertical; line-height: 1.65; }
 .cafe { width: 680px; background: #FAF9F4; border-radius: 20px; padding: 22px 26px; border: 1px solid var(--line); }
 .cafe .ct { font-size: 19px; }
 .cafe .lab { margin: 12px 0 4px; }
-.cafe .cp { margin: 0; font-size: 14.5px; line-height: 1.7; white-space: pre-line; }
+.cafe .cp { margin: 0; font-size: 14.5px; line-height: 1.7; white-space: pre-line; word-break: keep-all; overflow-wrap: anywhere; }
 .g2s { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .chk { display: inline-flex; gap: 6px; align-items: center; font-size: 14px; }
 .ichip { display: inline-flex; align-items: center; gap: 2px; padding: 3px 4px 3px 12px; border-radius: 999px; background: var(--mint); color: var(--main); font-weight: 700; font-size: 14px; }
@@ -582,3 +582,25 @@ tr.dragging .drag-handle { cursor: grabbing; color: var(--main); }
 .upd-box ol { margin: 6px 0 0; padding-left: 20px; }
 .upd-yml { width: 100%; height: 90px; margin-top: 8px; font: 12px/1.5 Menlo, monospace; border: 1px solid #E3DFD4; border-radius: 10px; padding: 8px; color: #555; background: #FBFAF6; resize: vertical; }
 .upd-ok { margin: 10px 0 0; font-size: 13.5px; color: var(--main); }
+
+/* 카페 이미지: 폭이 정해져 있어 짧은 칸은 꺾이지 않게, 사유만 줄바꿈 (12/11) */
+.cf-head { flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.cafe .ct { white-space: nowrap; }
+.cf-acc { margin-left: auto; text-align: right; }
+.cafe .tbl th, .cafe .tbl td { white-space: nowrap; }
+.cafe .tbl td.why { white-space: normal; word-break: keep-all; overflow-wrap: anywhere; width: 100%; min-width: 120px; }
+.cafe .pill { white-space: nowrap; }
+.dp-pop.r { left: auto; right: 0; }
+
+/* 카페 이미지: 매매 묶기 · 사유는 아래 줄 · 한 주 이미지 (12/11) */
+.cafe .cf-tbl tr.hassub td { border-bottom: 0; padding-bottom: 3px; }
+.cafe .cf-tbl tr.cf-sub td { padding-top: 0; white-space: normal; }
+.cafe .cf-tbl tr.dstart td { border-top: 1px solid #e2ddd1; }
+.cf-why { display: block; font-size: 14px; color: #2c3530; line-height: 1.65; word-break: keep-all; overflow-wrap: anywhere; }
+.cf-why-tag { display: inline-block; color: #0F5132; background: #EAF2EC; font-weight: 700; font-size: 11.5px; line-height: 1.6; padding: 0 7px; border-radius: 6px; margin-right: 7px; vertical-align: 1px; }
+.cf-cnt { font-size: 12px; color: var(--muted); font-weight: 600; margin-left: 5px; }
+.cf-dl { display: grid; grid-template-columns: 92px 1fr; gap: 4px 12px; }
+.cf-dd { font-size: 13px; color: var(--muted); font-weight: 700; padding-top: 3px; white-space: nowrap; }
+.cf-dt { padding-bottom: 10px; border-bottom: 1px solid #f0ede5; margin-bottom: 6px; }
+.cf-dt:last-child { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
+.cf-dt .cp { margin-top: 2px; }

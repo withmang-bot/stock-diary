@@ -57,6 +57,7 @@ export async function mockRoute(env: Env, path: string, method: string, b: B, q:
     if (path === '/month-text') return (await M.monthText(env, q.get('month')));
     if (path === '/journals') return (await M.journalList(env, q.get('month')));
     if (path === '/calendar') return (await M.calendar(env, q.get('month')));
+    if (path === '/journal-hide') return (await M.journalHide(env));
   } else {
     if (path === '/cash') return ((await M.addCash(env, b), ok));
     if (path === '/cash/delete') return ((await M.delCash(env, b.id), ok));
@@ -68,7 +69,9 @@ export async function mockRoute(env: Env, path: string, method: string, b: B, q:
     if (path === '/watch') return await M.addWatch(env, b);
     if (path === '/trade') return ((await M.saveTrade(env, b), ok));
     if (path === '/trade/delete') return ((await M.delTrade(env, b.id), ok));
-    if (path === '/journal') return ((await M.saveJournal(env, b), ok));
+    if (path === '/journal') return { ...ok, ...(await M.saveJournal(env, b)) };
+    if (path === '/journal-hide') return await M.setJournalHide(env, b);
+    if (path === '/plan-hide') return await M.setPlanHide(env, b);
     if (path === '/notice') return ((await M.saveNotice(env, b), ok));
     if (path === '/schedule') return ((await M.saveSchedule(env, b.date, b.schedule), ok));
   }

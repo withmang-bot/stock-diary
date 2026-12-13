@@ -3,6 +3,7 @@ import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api } from './api';
 import { Econ, useEconBadge } from './Econ';
+import { GuidePage } from './Guide';
 import { CafePage, CalendarPage, CollectPage, HoldingsPage, JournalPage, SettingsPage } from './pages';
 import './styles.css';
 
@@ -62,12 +63,13 @@ const MOCK = [
 
 // 업데이트 소식: 새 기능이 들어오면 한 번만 가운데 창으로 알림 (확인을 눌러야 닫힘). 새 소식이 생기면 NEWS.id를 바꾸고 줄만 고치기
 const NEWS = {
-  id: '2026-12-settings',
+  id: '2026-12-acc3',
   lines: [
-    ['설정이 나뉘었어요', "모의투자 설정은 모의투자 탭 맨 끝, 이슈브리핑 설정은 이슈브리핑 탭 맨 끝으로 옮겼어요. 오른쪽 위 ⚙ 설정에는 메뉴 켜고 끄기 · 자동 업데이트 · 비밀번호만 남아요."],
-    ['지켜볼 종목은 관심 종목으로', "보유 종목 › '+ 관심 종목'에 넣으면 사지 않아도 종가가 들어와 달력에서 흐름을 볼 수 있어요(지난 한 달 치도). 이슈브리핑 설정의 시장 묶음은 시장 달력과 일지 '지수' 칸에만 나와요."],
-    ['티커 저장 오류 고침', "이슈브리핑 설정에서 '직접'을 눌러 티커를 넣으면 '이름을 적어 주세요'가 뜨던 문제를 고쳤어요. 막혔던 분은 다시 넣어 주세요."],
-    ['지수 칸 최근 등락', '그날 값이 아직 안 들어온 칸에도 가장 최근 값의 등락이 흐리게 보여요.'],
+    ['누적 수익률이 세 칸으로', '카페 이미지 맨 위에 누적 전체 | 국내 | 해외. 국내 · 해외는 증권사 앱처럼 지금 가진 주식의 산 돈 대비 수익률이고, 그 아래 같은 기간 코스피 · S&P500 대비가 나와요.'],
+    ['매매한 날 종가 바로잡기', '매매한 날의 종가가 매매 가격으로 잘못 들어가 수익률이 틀리던 것을 고쳤어요. 업데이트되면 저절로 진짜 종가로 바뀌어요.'],
+    ['지수 칸 정리', '지수 · 등락이 네 칸 바둑판으로 줄 맞춰 나와요. 한 주 이미지는 지난주 종가 대비예요.'],
+    ['이번 주 돌아보기 · 다음 주 준비', "돌아보기에 '이번 주 시장 이슈' 칸과 다음 주 일정 · 시나리오 · 실행 계획. 적은 일정과 시나리오는 다음 주 일지에 그대로 나와요."],
+    ['사용 설명서 탭', '위쪽 탭에서 언제든 열어 봐요. 새 기능은 그 안 맨 위 "업데이트 내용"에 모여 있어요.'],
   ],
 };
 function UpdateNews() {
@@ -109,6 +111,7 @@ function App() {
   // 예전 주소 → 새 주소
   const p0 = path === '/trades' ? '/collect' : path === '/study' ? '/econ/study' : path === '/study/notes' ? '/econ/notes' : path === '/real' ? '/econ' : path;
   const econ = p0.startsWith('/econ') && pf.study;
+  const solo = p0 === '/app-settings' || p0 === '/guide'; // 모의투자 작은 탭 없이 혼자 뜨는 화면
   let page: React.ReactNode;
   if (econ) page = <Econ sub={p0.split('/')[2] ?? ''} lecture={pf.lecture} toast={toast} />;
   else if (p0 === '/holdings') page = <HoldingsPage toast={toast} />;
@@ -116,6 +119,7 @@ function App() {
   else if (p0 === '/calendar') page = <CalendarPage />;
   else if (p0 === '/cafe') page = <CafePage date={params.get('date')} toast={toast} />;
   else if (p0 === '/settings') page = <SettingsPage toast={toast} prefs={pf} setPrefs={setPrefs} />;
+  else if (p0 === '/guide') page = <GuidePage study={pf.study} />;
   else if (p0 === '/app-settings') page = <SettingsPage part="app" toast={toast} prefs={pf} setPrefs={setPrefs} />;
   else page = <JournalPage key={params.get('date') ?? 'today'} date={params.get('date')} toast={toast} />;
   return (
@@ -123,13 +127,14 @@ function App() {
       <header className="top">
         <a href="#/" className="brand" title="모의투자 일지"><span className="wordmark">STOCK DIARY</span></a>
         <nav>
-          <a href="#/" className={!econ && p0 !== '/app-settings' ? 'on' : ''}>모의투자</a>
+          <a href="#/" className={!econ && !solo ? 'on' : ''}>모의투자</a>
           {pf.study && <a href="#/econ" className={econ ? 'on' : ''}>이슈브리핑{badge > 0 && <span className="e-badge">{badge}</span>}</a>}
+          <a href="#/guide" className={p0 === '/guide' ? 'on' : ''}>사용 설명서</a>
         </nav>
         <span className="spacer" />
         <a href="#/app-settings" className={`gear ${p0 === '/app-settings' ? 'on' : ''}`}>⚙ 설정</a>
       </header>
-      {!econ && p0 !== '/app-settings' && (
+      {!econ && !solo && (
         <div className="e-sub">
           {MOCK.map(([h, name]) => <a key={h} href={`#${h}`} className={p0 === h ? 'on' : ''}>{name}</a>)}
         </div>

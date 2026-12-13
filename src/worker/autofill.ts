@@ -94,6 +94,22 @@ const EV_DETAIL: [RegExp, string][] = [
   [/FOMC Press Conference/i, '기자회견'], [/FOMC Economic Projections/i, '경제전망'], [/Unemployment Claims/i, '실업수당 청구'],
   [/Core Retail Sales/i, '근원 소매판매'], [/Retail Sales/i, '소매판매'], [/GDP/i, 'GDP'],
 ];
+/** 겹침 검사용 낱말 — 직접 적은 일정이 영어든 한글이든 같은 일정이면 다시 넣지 않게 */
+const EV_WORDS: [RegExp, string[]][] = [
+  [/고용보고서/, ['고용보고서', '고용지표', '비농업', 'NFP', '실업률', 'Non-Farm', 'Payroll']],
+  [/FOMC 금리/, ['FOMC', '연준 금리', '미국 금리 결정', '미국 기준금리']],
+  [/FOMC 회의록/, ['회의록', '의사록', 'Minutes']],
+  [/CPI/, ['CPI', '소비자물가']],
+  [/PPI/, ['PPI', '생산자물가']],
+  [/PCE/, ['PCE']],
+  [/GDP/, ['GDP', '미국 성장률']],
+  [/소매판매/, ['소매판매', 'Retail']],
+  [/ISM 제조업/, ['ISM 제조업', 'ISM Manufacturing', '제조업 PMI', '제조업 지수']],
+  [/ISM 서비스업/, ['ISM 서비스', 'ISM Services', '서비스업 PMI', '서비스업 지수']],
+  [/JOLTS/, ['JOLTS', '구인']],
+  [/실업수당/, ['실업수당', 'Claims']],
+  [/연준 의장/, ['파월', 'Powell', '연준 의장', '의장 연설']],
+];
 type FF = { title: string; country: string; date: string; impact: string; forecast: string; previous: string };
 
 export async function suggestEvents(env: Env) {
@@ -124,15 +140,17 @@ export async function suggestEvents(env: Env) {
     groups.set(key, g);
   }
   const list = [...groups.values()].sort((a, b) => a.date.localeCompare(b.date));
+  const near = (d: string, k: number) => new Date(Date.parse(`${d}T00:00:00Z`) + k * 86400e3).toISOString().slice(0, 10);
   const have = list.length
-    ? await all(env, `SELECT date, title FROM econ_events WHERE date BETWEEN ? AND ?`, [list[0].date, list[list.length - 1].date], (r) => ({ date: String(r.date), title: String(r.title) }))
+    ? await all(env, `SELECT date, title FROM econ_events WHERE date BETWEEN ? AND ?`, [near(list[0].date, -1), near(list[list.length - 1].date, 1)], (r) => ({ date: String(r.date), title: String(r.title) }))
     : [];
-  // 이미 적어 둔 일정과 겹치면 '넣음'으로 (같은 날 + 핵심 낱말이 들어 있으면)
-  const key = (t: string) => t.replace(/^미국\s*/, '').replace(/\s*\(.*$/, '').split(' ')[0];
+  // 이미 적어 둔 일정과 겹치면 '넣음'으로: 앞뒤 하루 안(미국 날짜로 적은 경우) + 영어·한글 핵심 낱말 중 하나라도 들어 있으면
+  const words = (t: string) => EV_WORDS.find(([re]) => re.test(t))?.[1] ?? [t.replace(/^미국\s*/, '').replace(/\s*\(.*$/, '').split(' ')[0]];
+  const same = (h: string, t: string) => words(t).some((w) => h.replace(/\s/g, '').toLowerCase().includes(w.replace(/\s/g, '').toLowerCase()));
   const skipped = new Set<string>(JSON.parse((await getSetting(env, 'econ_sug_skip')) ?? '[]'));
   return list
     .filter((g) => !skipped.has(`${g.date}|${g.title}`))
-    .map((g) => ({ ...g, added: have.some((h) => h.date === g.date && h.title.includes(key(g.title))) }));
+    .map((g) => ({ ...g, added: have.some((h) => h.date >= near(g.date, -1) && h.date <= near(g.date, 1) && same(h.title, g.title)) }));
 }
 // 추천에서 '안 넣기' — 그 일정만 목록에서 뺌 (지난 것은 2주 뒤 정리)
 export async function skipEvent(env: Env, date: unknown, title: unknown) {

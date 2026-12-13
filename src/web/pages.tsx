@@ -1,5 +1,5 @@
 // 모의투자 일지 화면들: 일지 · 보유 종목 · 거래 모아 보기 · 달력 · 카페 이미지 · 설정
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from './api';
 const mi = <T,>(path: string, body?: unknown) => api<T>(A + path, body);
 import { copyImage, saveImages } from './imageSave';
@@ -38,6 +38,22 @@ const addMonth = (m: string, k: number) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 };
 const naver = (it: { name: string; link: string }) => it.link || `https://m.stock.naver.com/search?keyword=${encodeURIComponent(it.name)}`;
+/** 카페 이미지 지수 칸: 바둑판(폭에 맞춰 3~4칸), 이름은 왼쪽 위 · 값과 등락은 오른쪽 맞춤 (2026-12-14) */
+function IdxGrid({ list }: { list: { id: number; name: string; value: number | null; prev: number | null | undefined }[] }) {
+  return (
+    <div className="cf-idx2o">
+      <div className="cf-idx2">
+        {list.map((i) => (
+          <div key={i.id} className="c">
+            <small>{i.name}</small>
+            <div><b>{fmt(i.value!)}</b> <Chg now={i.value!} before={i.prev} /></div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function Chg({ now, before }: { now: number; before: number | null | undefined }) {
   if (before == null || !before) return null;
   const p = ((now - before) / before) * 100;
@@ -48,15 +64,19 @@ const MOOD: Record<string, string> = { fear: '공포', anxious: '불안', neutra
 const MOODS = ['fear', 'anxious', 'neutral', 'hope', 'greed'];
 
 interface Trade { id: number; date: string; stockId: number; name: string; currency: Cur; side: 'buy' | 'sell'; qty: number; price: number; expect: string; actual: string; reason: string; mood: string }
-type Review = { week: string; end: string; holdNote: string; judge: string; mood: string; feedback: string; buys: number; sells: number; hit: number; checked: number };
-interface Day { date: string; week: string; journal: { schedule: string; plan: string; mood: string; moodNote: string; thought: string } | null; trades: Trade[]; scenario: string; scenarioUp?: string; scenarioDown?: string; review?: Review; indices: { id: number; name: string; link: string; value: number | null; prev: number | null; prevDate: string | null; prev2?: number | null }[]; stocks: { id: number; name: string; link: string; currency: Cur; ticker: string; price: number | null; auto: boolean; prev?: number | null; prevDate?: string | null; prev2?: number | null }[]; weekEvents?: { date: string; title: string }[]; notice?: Notice | null }
+type Review = { week: string; end: string; issue?: string; holdNote: string; judge: string; mood: string; feedback: string; buys: number; sells: number; hit: number; checked: number };
+interface Day { date: string; week: string; journal: { schedule: string; plan: string; mood: string; moodNote: string; thought: string } | null; trades: Trade[]; scenario: string; scenarioUp?: string; scenarioDown?: string; review?: Review; indices: { id: number; name: string; link: string; value: number | null; prev: number | null; prevDate: string | null; prev2?: number | null }[]; stocks: { id: number; name: string; link: string; currency: Cur; ticker: string; price: number | null; auto: boolean; prev?: number | null; prevDate?: string | null; prev2?: number | null }[]; weekEvents?: { date: string; title: string; note?: string }[]; notice?: Notice | null; nextWeek?: NextWeek; hide?: string[] }
+/** 다음 주 준비: 일정(+확인할 것) · 관전 포인트 · 시나리오 · 실행 계획 (stock id 0 = 현금) */
+type NextWeek = { week: string; end: string; events: { id: number; date: string; title: string; note: string }[]; up: string; down: string; point: string; plans: { id: number; name: string; body: string }[]; items?: { id: number; name: string; body: string }[]; planHide?: number[] };
+type NxIt = { k: string; id: number; name: string; body: string };
+type NxEv = { k: string; id: number; date: string; title: string; note: string };
 type Notice = { title: string; start: string; end: string; allowed: string; banned: string; memo: string };
-type Pocket = { deposit: number; cash: number; stockValue: number; total: number };
+type Pocket = { deposit: number; cash: number; stockValue: number; total: number; cost: number };
 type HeldStock = { id: number; name: string; link: string; currency: Cur; ticker: string; qty: number; avg: number; cost: number; first: string | null; realized: number; last: { date: string; value: number } | null; value: number; stop: Stop | null; watchFrom: string | null; watch: { from: string | null; base: { date: string; value: number } | null; traded: boolean } | null };
 type Stop = { price: number; stage: 'base' | 'even' | 'trail' | 'manual'; high: number | null; hit: boolean };
 type StopRule = { enabled: boolean; loss: number; even: number; trailFrom: number; trailGap: number };
 /** 계좌: 국내(원) · 해외(달러) 따로. all = 원으로 바꾼 전체 (해외를 쓰는데 원/달러 값이 없으면 null) */
-interface Account { today: string; krw: Pocket; usd: Pocket; usesUSD: boolean; fx: { value: number; date: string } | null; all: { deposit: number; total: number } | null; started: boolean; stocks: HeldStock[]; cashMoves: { id: number; date: string; amount: number; memo: string; currency: Cur }[]; stopRule: StopRule; bench: { KRW: Bench | null; USD: Bench | null; usdName: string } }
+interface Account { today: string; krw: Pocket; usd: Pocket; usesUSD: boolean; fx: { value: number; date: string } | null; all: { deposit: number; total: number } | null; started: boolean; stocks: HeldStock[]; cashMoves: { id: number; date: string; amount: number; memo: string; currency: Cur }[]; stopRule: StopRule; bench: { KRW: Bench | null; USD: Bench | null; usdName: string }; holdBench?: { KRW: Bench | null; USD: Bench | null } }
 type Bench = { name: string; base: { date: string; value: number }; now: { date: string; value: number } };
 const pocketOf = (a: Account, c: Cur) => (c === 'USD' ? a.usd : a.krw);
 /** 손절선 단계 글자 */
@@ -68,13 +88,6 @@ const benchGap = (pk: Pocket, b: Bench) => ((pk.total - pk.deposit) / pk.deposit
 function Gap({ v }: { v: number }) {
   const r = Math.round(v * 100) / 100;
   return <span className={r > 0 ? 'up' : r < 0 ? 'down' : 'muted'}>{r > 0 ? '+' : r < 0 ? '−' : '±'}{Math.abs(r).toFixed(2)}%p</span>;
-}
-/** 계좌 한 줄 옆 '코스피 대비 +3.10%p' */
-function BenchMini({ a, c }: { a: Account; c: Cur }) {
-  const b = a.bench?.[c];
-  const pk = pocketOf(a, c);
-  if (!b || !pk.deposit) return null;
-  return <span className="bench-mini">{b.name} 대비 <Gap v={benchGap(pk, b)} /></span>;
 }
 /** 보유 종목 계좌 칸 아래 '같은 기간 코스피 ▲1.10% · 코스피 대비 +3.10%p' */
 function BenchLine({ a, c }: { a: Account; c: Cur }) {
@@ -90,15 +103,55 @@ function BenchLine({ a, c }: { a: Account; c: Cur }) {
   );
 }
 
-/** 누적 수익률 한 줄: 해외를 안 쓰면 예전 그대로, 쓰면 전체 · 국내 · 해외 */
+/** 지금 가진 주식의 증권사 기준 수익률 (산 돈 대비) + 같은 기간 지수 대비 — 국내·해외 따로 (2026-12-14) */
+function holdOf(a: Account, c: Cur) {
+  const pk = pocketOf(a, c);
+  if (!(pk.cost > 0)) return null;
+  const amt = pk.stockValue - pk.cost;
+  const b = a.holdBench?.[c] ?? null;
+  const gap = b ? (amt / pk.cost - (b.now.value - b.base.value) / b.base.value) * 100 : null;
+  return { pk, amt, b, gap };
+}
+const signed = (n: number, c: Cur) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${money(Math.abs(n), c)}`;
+function HoldBit({ a, c }: { a: Account; c: Cur }) {
+  const h = holdOf(a, c);
+  return (
+    <span>
+      {c === 'USD' ? '해외' : '국내'}{' '}
+      {h ? <><b><Chg now={h.pk.stockValue} before={h.pk.cost} /></b> <span className="muted small">{signed(h.amt, c)}</span>{h.b && h.gap != null && <> <span className="bench-mini">{h.b.name} 대비 <Gap v={h.gap} /></span></>}</> : <span className="muted">—</span>}
+    </span>
+  );
+}
+
+/** 누적 수익률 한 줄: 전체 = 넣은 돈 전체 대비, 국내·해외 = 지금 가진 주식의 산 돈 대비(증권사 기준) */
 function AccLine({ a, withTotal = true }: { a: Account; withTotal?: boolean }) {
-  if (!a.usesUSD) return <span>{withTotal && <>총 <b>{won(a.krw.total)}원</b> · </>}<Chg now={a.krw.total} before={a.krw.deposit} /> 누적 <BenchMini a={a} c="KRW" /></span>;
+  const tot = !a.usesUSD ? { total: a.krw.total, deposit: a.krw.deposit } : a.all;
   return (
     <span className="acct">
-      {a.all ? <span>전체 {withTotal && <b>{won(a.all.total)}원</b>} <b><Chg now={a.all.total} before={a.all.deposit} /></b></span> : <span title="시장 달력에 원/달러 값을 적으면 전체가 나와요">전체 —</span>}
-      {a.krw.deposit !== 0 && <span>국내 <b><Chg now={a.krw.total} before={a.krw.deposit} /></b> <BenchMini a={a} c="KRW" /></span>}
-      <span>해외 <b><Chg now={a.usd.total} before={a.usd.deposit} /></b> <BenchMini a={a} c="USD" /></span>
+      {tot ? <span>{withTotal && <>총 <b>{won(tot.total)}원</b> · </>}전체 <b><Chg now={tot.total} before={tot.deposit} /></b></span> : <span title="시장 달력에 원/달러 값을 적으면 전체가 나와요">전체 —</span>}
+      {(!a.usesUSD || a.krw.deposit !== 0 || a.krw.cost > 0) && <HoldBit a={a} c="KRW" />}
+      {a.usesUSD && <HoldBit a={a} c="USD" />}
     </span>
+  );
+}
+/** 카페 이미지 맨 위: 누적 전체 | 국내 | 해외 세 칸 (낮게) */
+function CafeAcc({ a }: { a: Account }) {
+  const tot = !a.usesUSD ? { total: a.krw.total, deposit: a.krw.deposit } : a.all;
+  const cell = (c: Cur) => {
+    const h = holdOf(a, c);
+    return (
+      <div key={c}>
+        <small>{c === 'USD' ? '해외' : '국내'}</small>
+        {h ? <><b><Chg now={h.pk.stockValue} before={h.pk.cost} /></b><span className="amt">{signed(h.amt, c)}</span>{h.b && h.gap != null && <span className="bm">{h.b.name} 대비 <Gap v={h.gap} /></span>}</> : <><b className="muted">—</b><span className="amt">보유 없음</span></>}
+      </div>
+    );
+  };
+  return (
+    <div className="cf-acc3">
+      <div className="t"><small>누적 전체</small>{tot ? <><b><Chg now={tot.total} before={tot.deposit} /></b><span className="amt">{signed(tot.total - tot.deposit, 'KRW')}</span></> : <b className="muted">—</b>}</div>
+      {cell('KRW')}
+      {a.usesUSD && cell('USD')}
+    </div>
   );
 }
 
@@ -113,62 +166,116 @@ function Pills({ value, set, opts, labels }: { value: string; set: (v: string) =
 }
 
 // ---------- 일지 ----------
-/** 이번 주 전체 일정: 이보다 많으면 '더 보기'로 펼침 */
-const WK_MAX = 3;
-/** 접혀 있을 땐 오늘부터 앞으로의 일정 WK_MAX개(남은 게 없으면 마지막 WK_MAX개), 펼치면 전부 — k는 원래 순서(같은 날 날짜 숨김용) */
-function wkShow<T extends { date: string }>(evs: T[], today: string, all: boolean) {
-  const list = evs.map((e, k) => ({ e, k }));
-  if (all || evs.length <= WK_MAX) return list;
-  const from = evs.findIndex((e) => e.date >= today);
-  const start = from < 0 ? evs.length - WK_MAX : Math.min(from, evs.length - WK_MAX);
-  return list.slice(start, start + WK_MAX);
-}
-
 export function JournalPage({ date, toast }: { date: string | null; toast: Toast }) {
   const [d, setD] = useState<Day | null>(null);
   const [acc, setAcc] = useState<Account | null>(null);
-  const [f, setF] = useState({ schedule: '', plan: '', mood: '', moodNote: '', thought: '', scenario: '', scenarioUp: '', scenarioDown: '', rvHold: '', rvJudge: '', rvMood: '', rvFeedback: '' });
+  const [f, setF] = useState({ schedule: '', plan: '', mood: '', moodNote: '', thought: '', scenario: '', scenarioUp: '', scenarioDown: '', rvIssue: '', rvHold: '', rvJudge: '', rvMood: '', rvFeedback: '', nxUp: '', nxDown: '', nxPoint: '' });
+  const [nev, setNev] = useState<NxEv[]>([]);
+  const [ndel, setNdel] = useState<number[]>([]);
+  const [npl, setNpl] = useState<Record<number, string>>({});
+  const [nit, setNit] = useState<NxIt[]>([]);
+  const [nitDel, setNitDel] = useState<number[]>([]);
+  const [phide, setPhide] = useState<number[]>([]);
   const [iv, setIv] = useState<Record<number, string>>({});
   const [pv, setPv] = useState<Record<number, string>>({});
   const [saved, setSaved] = useState('');
   const [tradeOpen, setTradeOpen] = useState<Trade | 'new' | null>(null);
-  const [wkAll, setWkAll] = useState(false);
+  // 이번 주 전체 일정: 눌러서 열고 닫기 (마지막 상태 기억, 처음엔 닫힘)
+  const [wkAll, setWkAll0] = useState(localStorage.getItem('mi_wk_open') === '1');
+  const setWkAll = (v: boolean) => (setWkAll0(v), localStorage.setItem('mi_wk_open', v ? '1' : '0'));
   const [scEdit, setScEdit] = useState(false);
+  // 자동 저장: 쓰다가 멈추면 1초 뒤 저장. loadedDay = 지금 화면 내용이 속한 날 (날짜를 넘길 때 앞 날 내용이 뒷날로 저장되지 않게)
+  const [loadedDay, setLoadedDay] = useState('');
+  const [st, setSt] = useState<{ s: 'idle' | 'saving' | 'error'; at?: Date }>({ s: 'idle' });
+  const savingRef = useRef(false);
+  const saveRef = useRef<() => Promise<void>>(async () => {});
   const day = date ?? todayKST();
   const load = () =>
     Promise.all([mi<Day>(`/journal?date=${day}`), mi<Account>('/account')])
       .then(([x, a]) => {
         setD(x);
         setAcc(a);
-        const nf = { schedule: x.journal?.schedule ?? '', plan: x.journal?.plan ?? '', mood: x.journal?.mood ?? '', moodNote: x.journal?.moodNote ?? '', thought: x.journal?.thought ?? '', scenario: x.scenario, scenarioUp: x.scenarioUp ?? '', scenarioDown: x.scenarioDown ?? '', rvHold: x.review?.holdNote ?? '', rvJudge: x.review?.judge ?? '', rvMood: x.review?.mood ?? '', rvFeedback: x.review?.feedback ?? '' };
+        const nf = { schedule: x.journal?.schedule ?? '', plan: x.journal?.plan ?? '', mood: x.journal?.mood ?? '', moodNote: x.journal?.moodNote ?? '', thought: x.journal?.thought ?? '', scenario: x.scenario, scenarioUp: x.scenarioUp ?? '', scenarioDown: x.scenarioDown ?? '', rvIssue: x.review?.issue ?? '', rvHold: x.review?.holdNote ?? '', rvJudge: x.review?.judge ?? '', rvMood: x.review?.mood ?? '', rvFeedback: x.review?.feedback ?? '', nxUp: x.nextWeek?.up ?? '', nxDown: x.nextWeek?.down ?? '', nxPoint: x.nextWeek?.point ?? '' };
         setF(nf);
+        const ne = (x.nextWeek?.events ?? []).map((e) => ({ k: `e${e.id}`, id: e.id, date: e.date, title: e.title, note: e.note }));
+        const npl0 = Object.fromEntries((x.nextWeek?.plans ?? []).map((p) => [p.id, p.body]));
+        setNev(ne);
+        setNdel([]);
+        setNpl(npl0);
+        const ni0 = (x.nextWeek?.items ?? []).map((p) => ({ k: `p${p.id}`, id: p.id, name: p.name, body: p.body }));
+        setNit(ni0);
+        setNitDel([]);
+        setPhide(x.nextWeek?.planHide ?? []);
         const ni = Object.fromEntries(x.indices.map((i) => [i.id, i.value?.toString() ?? '']));
         // 종목 값은 쉼표 넣어 보여 줌 (11670 → 11,670) — 저장할 때 서버가 쉼표를 빼고 읽음
         const np = Object.fromEntries(x.stocks.map((s) => [s.id, s.price != null ? fmt(s.price) : '']));
         setIv(ni);
         setPv(np);
-        setSaved(JSON.stringify([nf, ni, np]));
+        setSaved(JSON.stringify([nf, ni, np, ne, npl0, ni0]));
+        setLoadedDay(day);
       })
       .catch((e) => toast(e.message, true));
   useEffect(() => void load(), [day]);
   // 가진 종목 종가 저절로 불러오기 (한 시간에 한 번) — 새 값이 들어왔고 적던 게 없으면 다시 불러옴
   const dirtyRef = useRef(false);
   useEffect(() => void mi<{ added: number }>('/prices/auto').then((r) => { if (r.added && !dirtyRef.current) void load(); }).catch(() => {}), []);
+  // 바뀌면 1초 뒤 저장 · 날짜를 넘기거나 화면을 떠날 때는 바로 저장
+  const snapNow = JSON.stringify([f, iv, pv, nev, npl, nit]);
+  useEffect(() => {
+    if (!loadedDay || saved === snapNow) return;
+    const t = setTimeout(() => void saveRef.current(), 1000);
+    return () => clearTimeout(t);
+  }, [snapNow, saved, loadedDay]);
+  useEffect(() => () => void (dirtyRef.current && saveRef.current()), [day]);
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => { if (dirtyRef.current || savingRef.current) { void saveRef.current(); e.preventDefault(); } };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, []);
+  // 글 칸은 내용만큼 저절로 늘어남 (스크롤 막대 없이)
+  const rootRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    rootRef.current?.querySelectorAll('textarea').forEach((el) => {
+      el.style.height = 'auto';
+      el.style.height = el.scrollHeight + (el.offsetHeight - el.clientHeight) + 'px';
+    });
+  });
   if (!d || !acc) return <div className="loading">불러오는 중…</div>;
-  const dirty = saved !== JSON.stringify([f, iv, pv]);
+  const snap = JSON.stringify([f, iv, pv, nev, npl, nit]);
+  const dirty = !!loadedDay && saved !== snap;
   dirtyRef.current = dirty;
-  const save = async () => {
+  saveRef.current = async () => {
+    if (!loadedDay || saved === snap) return;
+    if (savingRef.current) return void setTimeout(() => void saveRef.current(), 500);
+    savingRef.current = true;
+    setSt((x) => ({ ...x, s: 'saving' }));
+    // 보내는 순간의 내용 (저장 중에 더 써도 그건 다음 저장 때)
+    const sf = f, siv = iv, spv = pv, snpl = npl, sdel = ndel, sitDel = nitDel;
+    const sit = nit.filter((x) => x.id || x.name.trim()); // 이름 없는 새 항목은 이름을 적은 뒤에
+    const snev = nev.filter((e) => e.date || !e.title.trim()); // 날짜 안 고른 새 일정은 날짜를 고른 뒤에
     try {
-      const { rvHold, rvJudge, rvMood, rvFeedback, ...jf } = f;
-      await mi('/journal', { date: day, ...jf, review: { holdNote: rvHold, judge: rvJudge, mood: rvMood, feedback: rvFeedback }, indices: iv, prices: pv });
-      setSaved(JSON.stringify([f, iv, pv]));
-      setD((x) => (x ? { ...x, scenario: f.scenario, scenarioUp: f.scenarioUp, scenarioDown: f.scenarioDown } : x));
-      setScEdit(false);
-      toast(`${md(day, false)} 일지를 저장했어요`);
+      const { rvIssue, rvHold, rvJudge, rvMood, rvFeedback, nxUp, nxDown, nxPoint, ...jf } = sf;
+      const r = await mi<{ ids?: Record<string, number> }>('/journal', {
+        date: loadedDay, ...jf, review: { issue: rvIssue, holdNote: rvHold, judge: rvJudge, mood: rvMood, feedback: rvFeedback }, indices: siv, prices: spv,
+        next: { up: nxUp, down: nxDown, point: nxPoint, plans: snpl, events: snev.filter((e) => e.date), deleted: sdel, items: sit, deletedItems: sitDel },
+      });
+      const ids = r.ids ?? {};
+      const withId = (e: NxEv) => (ids[e.k] ? { ...e, id: ids[e.k] } : e);
+      setNev((cur) => cur.map(withId));
+      setNdel((cur) => cur.filter((x) => !sdel.includes(x)));
+      const itId = (x: NxIt) => (ids[x.k] ? { ...x, id: ids[x.k] } : x);
+      setNit((cur) => cur.map(itId));
+      setNitDel((cur) => cur.filter((x) => !sitDel.includes(x)));
+      setSaved(JSON.stringify([sf, siv, spv, snev.map(withId), snpl, sit.map(itId)]));
+      setSt({ s: 'idle', at: new Date() });
     } catch (e) {
+      setSt({ s: 'error' });
       toast((e as Error).message, true);
+    } finally {
+      savingRef.current = false;
     }
   };
+  const doneScenario = () => (setScEdit(false), setD({ ...d, scenario: f.scenario, scenarioUp: f.scenarioUp, scenarioDown: f.scenarioDown }));
   const held = acc.stocks.filter((s) => s.qty > 0 || d.stocks.some((x) => x.id === s.id));
   const dropStock = async (s: HeldStock) => {
     if (!confirm(`${s.name}을(를) 관심 종목에서 뺄까요? (모의투자 설정 › 모의투자 종목에서 같은 이름으로 다시 넣으면 돌아와요)`)) return;
@@ -178,7 +285,7 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
       setD({ ...d, stocks: d.stocks.filter((x) => x.id !== s.id) });
       const { [s.id]: _drop, ...rest } = pv;
       setPv(rest);
-      setSaved((v) => { try { const [a, b, c] = JSON.parse(v); delete c[s.id]; return JSON.stringify([a, b, c]); } catch { return v; } });
+      setSaved((v) => { try { const arr = JSON.parse(v); delete arr[2][s.id]; return JSON.stringify(arr); } catch { return v; } });
       toast(`${s.name}을(를) 뺐어요`);
     } catch (e) {
       toast((e as Error).message, true);
@@ -198,8 +305,42 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
     }
   };
   const go = (k: number) => (location.hash = `${H}/?date=${addDay(day, k)}`);
+  const hide = new Set(d.hide ?? []);
+  const nx = d.nextWeek;
+  const nxDays = nx ? Array.from({ length: 7 }, (_, k) => addDay(nx.week, k)) : [];
+  const delEv = (e: NxEv) => {
+    if ((e.title.trim() || e.note.trim()) && !confirm(`'${e.title.trim() || '이 일정'}'을(를) 지울까요? (달력에서도 지워져요 · 일지 저장을 눌러야 반영돼요)`)) return;
+    setNev(nev.filter((x) => x.k !== e.k));
+    if (e.id) setNdel([...ndel, e.id]);
+  };
+  // 날짜를 고르면 바로 날짜순으로 (날짜 없는 새 줄은 맨 아래)
+  const byDate = (a: NxEv, b: NxEv) => (a.date || '9') < (b.date || '9') ? -1 : (a.date || '9') > (b.date || '9') ? 1 : 0;
+  const setEv = (k: string, v: Partial<NxEv>) => setNev((cur) => { const n = cur.map((x) => (x.k === k ? { ...x, ...v } : x)); return v.date !== undefined ? [...n].sort(byDate) : n; });
+  // 실행 계획 줄: 보유·관심 종목 + 현금 (예전에 계획을 적었는데 지금 목록에 없는 종목도)
+  const planAll = [
+    ...acc.stocks.map((s) => ({ id: s.id, name: s.name, sub: s.qty > 0 ? `보유 ${fmt(s.qty)}주` : '관심' })),
+    ...(nx?.plans ?? []).filter((p) => p.id !== 0 && !acc.stocks.some((s) => s.id === p.id)).map((p) => ({ id: p.id, name: p.name, sub: '' })),
+    { id: 0, name: '현금', sub: '' },
+  ];
+  const planRows = planAll.filter((r) => !phide.includes(r.id));
+  const hidePlan = async (id: number, name: string) => {
+    if ((npl[id] ?? '').trim() && !confirm(`${name} 줄을 실행 계획에서 뺄까요? (적은 계획도 지워져요 · 관심·보유 종목은 그대로)`)) return;
+    try {
+      setPhide(await mi<number[]>('/plan-hide', { id, on: false }));
+      if ((npl[id] ?? '') !== '') setNpl({ ...npl, [id]: '' });
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
+  };
+  const showAllPlan = async () => {
+    try {
+      setPhide(await mi<number[]>('/plan-hide', { all: true, on: true }));
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
+  };
   return (
-    <div className="journal">
+    <div className="journal" ref={rootRef}>
       {!acc.started && (
         <div className="card notice">
           처음이시죠? <b>모의투자 설정</b>에서 <b>시작 금액</b>(예: 5,000만 원)을 먼저 넣어 주세요. 그래야 수익률이 계산돼요.
@@ -226,7 +367,7 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
         </div>
       )}
 
-      <section className="card scen">
+      {!hide.has('scenario') && <section className="card scen">
         {(() => {
           const saved = !!(d.scenario || d.scenarioUp || d.scenarioDown);
           const read = saved && !scEdit;
@@ -235,7 +376,7 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
               <div className="lab sc-head">
                 <span>이번 주 시나리오 <span className="muted small">{md(d.week, false)} 주 · 이벤트별로 오르면/내리면 어떻게 될지</span></span>
                 {read && <button type="button" className="btn small" onClick={() => setScEdit(true)}>고치기</button>}
-                {!read && (f.scenario || f.scenarioUp || f.scenarioDown) && <button type="button" className="btn small primary" onClick={() => void save()}>저장</button>}
+                {!read && (f.scenario || f.scenarioUp || f.scenarioDown) && <button type="button" className="btn small primary" onClick={doneScenario}>다 썼어요</button>}
               </div>
               {read ? (
                 <div className="sc-read">
@@ -257,24 +398,24 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
             </>
           );
         })()}
-      </section>
+      </section>}
 
-      <div className="g2">
+      {!hide.has('sched') && <div className="g2">
         <section className="card">
           <div className="lab">{md(d.date, false)} 일정</div>
           <textarea className="text sched" rows={1} placeholder="예: 미국 CPI 발표 (밤 9:30)" value={f.schedule} onChange={(e) => setF({ ...f, schedule: e.target.value })} />
           {!!d.weekEvents?.length && (
             <div className="wk-ev">
-              <div className="wk-ev-h">이번 주 전체 일정<a className="wk-ev-cal" href={`${H}/calendar`}>달력에서 보기 →</a></div>
-              {wkShow(d.weekEvents, d.date, wkAll).map(({ e, k }) => (
+              <div className="wk-ev-h">
+                <button type="button" className="wk-ev-tg" onClick={() => setWkAll(!wkAll)}>이번 주 전체 일정 <span className="muted">{d.weekEvents.length}개</span> <span className="c">{wkAll ? '▲' : '▼'}</span></button>
+                <a className="wk-ev-cal" href={`${H}/calendar`}>달력에서 보기 →</a>
+              </div>
+              {wkAll && d.weekEvents.map((e, k) => (
                 <div key={k} className={`wk-ev-r ${e.date === d.date ? 'on' : ''} ${e.date < d.date ? 'past' : ''}`}>
-                  <span className="wk-ev-d">{k > 0 && d.weekEvents![k - 1].date === e.date && (wkAll || d.weekEvents!.length <= WK_MAX || wkShow(d.weekEvents!, d.date, false)[0].k !== k) ? '' : md(e.date)}</span>
-                  <span>{e.title}</span>
+                  <span className="wk-ev-d">{k > 0 && d.weekEvents![k - 1].date === e.date ? '' : md(e.date)}</span>
+                  <span>{e.title}{e.note && <span className="muted"> · {e.note}</span>}</span>
                 </div>
               ))}
-              {d.weekEvents.length > WK_MAX && (
-                <button type="button" className="wk-ev-more" onClick={() => setWkAll(!wkAll)}>{wkAll ? '접기 ▲' : `전체 ${d.weekEvents.length}개 보기 ▼`}</button>
-              )}
             </div>
           )}
         </section>
@@ -282,7 +423,7 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
           <div className="lab">매매 계획 <span className="muted small">· 비중 · 손절 기준</span></div>
           <textarea className="text" rows={2} placeholder="예: 하락 출발하면 반도체 분할 매수 · 자금의 20%까지 · -5%면 손절" value={f.plan} onChange={(e) => setF({ ...f, plan: e.target.value })} />
         </section>
-      </div>
+      </div>}
 
       <section className="card">
         <div className="row">
@@ -377,22 +518,29 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
         )}
       </section>
 
-      <section className="card">
+      {!hide.has('mood') && <section className="card">
         <div className="lab">오늘의 심리</div>
         <div className="row wrap">
           <Pills value={f.mood} set={(v) => setF({ ...f, mood: v })} opts={MOODS} labels={MOOD} />
           <input className="text" style={{ flex: 1, minWidth: 200 }} placeholder="한 줄로 (예: 아니 또 오른다고?!)" value={f.moodNote} onChange={(e) => setF({ ...f, moodNote: e.target.value })} />
         </div>
-      </section>
+      </section>}
 
-      <section className="card">
+      {!hide.has('mood') && <section className="card">
         <div className="lab">일지 · 그날의 생각</div>
         <textarea className="text thought" rows={2} placeholder="오늘 매매하면서 든 생각, 배운 점, 다음에 고칠 점" value={f.thought} onChange={(e) => setF({ ...f, thought: e.target.value })} />
-      </section>
+      </section>}
 
-      {d.review && (
+      {d.review && !(hide.has('issue') && hide.has('review')) && (
         <section className="card wr">
           <div className="row"><div className="lab" style={{ margin: 0 }}>이번 주 돌아보기 <span className="muted small">{md(d.review.week, false)} ~ {md(d.review.end, false)}</span></div><span className="spacer" /><span className="muted small">한 주에 한 번, 그 주 아무 날 일지에서나</span></div>
+          {!hide.has('issue') && (
+            <div className="wr-issue">
+              <div className="lab">이번 주 시장 이슈 <span className="muted small">· 그 주에 크게 흔들린 이유, 한두 줄</span></div>
+              <textarea className="text" rows={2} placeholder="예: FOMC 0.25%p 인상 + AI 자금 조달 우려로 기술주 하락, 외국인 매도로 반도체 약세" value={f.rvIssue} onChange={(e) => setF({ ...f, rvIssue: e.target.value })} />
+            </div>
+          )}
+          {!hide.has('review') && <>
           <div className="wr-st">
             <span>이번 주 매매 <b>매수 {d.review.buys} · 매도 {d.review.sells}</b></span>
             <span>예상 맞힌 비율 <b>{d.review.checked ? `${d.review.hit} / ${d.review.checked}` : '—'}</b></span>
@@ -411,13 +559,77 @@ export function JournalPage({ date, toast }: { date: string | null; toast: Toast
               <textarea className="text" rows={2} placeholder="예: 판단은 맞았으나 조급하게 추격 매수" value={f.rvFeedback} onChange={(e) => setF({ ...f, rvFeedback: e.target.value })} />
             </div>
           </div>
+          </>}
+        </section>
+      )}
+
+      {nx && !hide.has('nextEvents') && (
+        <section className="card nx">
+          <div className="lab">다음 주 일정 <span className="muted small">{md(nx.week, false)} ~ {md(nx.end, false)} · 다음 주 일지·달력에 그대로 나와요</span></div>
+          {nev.length > 0 && (
+            <div className="nx-ev">
+              <span /><span className="muted small">일정</span><span className="muted small">확인할 것</span><span />
+              {nev.map((e) => (
+                <Fragment key={e.k}>
+                  <DayPick value={e.date} days={nxDays} onChange={(v) => setEv(e.k, { date: v })} warn={!e.date && !!e.title.trim()} />
+                  <input className="text" placeholder="예: 마이크론 실적 (미국 장 마감 후)" value={e.title} onChange={(x) => setEv(e.k, { title: x.target.value })} />
+                  <input className="text" placeholder="확인할 것 (비워 둬도 돼요)" value={e.note} onChange={(x) => setEv(e.k, { note: x.target.value })} />
+                  <button type="button" className="nx-x" title="이 일정 지우기" onClick={() => delEv(e)}>✕</button>
+                </Fragment>
+              ))}
+            </div>
+          )}
+          <button type="button" className="btn small nx-add" onClick={() => setNev([...nev, { k: `n${Date.now()}`, id: 0, date: '', title: '', note: '' }])}>+ 일정 추가</button>
+          <div className="lab" style={{ marginTop: 14 }}>관전 포인트 <span className="muted small">· 다음 주 가장 중요한 것 한 줄</span></div>
+          <input className="text" placeholder="예: 오라클·마이크론 실적 — AI 투자가 실제 매출로 이어지는지" value={f.nxPoint} onChange={(e) => setF({ ...f, nxPoint: e.target.value })} />
+        </section>
+      )}
+
+      {nx && !hide.has('nextScenario') && (
+        <section className="card nx">
+          <div className="lab">다음 주 시나리오 <span className="muted small">이벤트별로 오르면/내리면 어떻게 할지 · 다음 주 일지 맨 위에 그대로 나와요</span></div>
+          <div className="sc2">
+            <label><span className="up">▲ 오를 때</span><textarea className="text" rows={2} placeholder="예: 실적이 받쳐 주면 추가 매수 검토" value={f.nxUp} onChange={(e) => setF({ ...f, nxUp: e.target.value })} /></label>
+            <label><span className="down">▼ 내릴 때</span><textarea className="text" rows={2} placeholder="예: 근거가 안 깨졌으면 성급히 팔지 않기" value={f.nxDown} onChange={(e) => setF({ ...f, nxDown: e.target.value })} /></label>
+          </div>
+        </section>
+      )}
+
+      {nx && !hide.has('nextPlan') && (
+        <section className="card nx">
+          <div className="lab">다음 주 실행 계획 <span className="muted small">· 계획 있는 것만 한 줄씩</span></div>
+          <div className="nx-pl">
+            {planRows.map((r, i) => (
+              <Fragment key={r.id}>
+                <span className="nx-pl-n"><b>{r.name}</b>{r.sub && <small>{r.sub}</small>}</span>
+                <input className="text" placeholder={r.id === 0 ? '예: 불확실성 대비 충분히 유지' : i === 0 ? '예: 유지, 추가 매수는 이벤트 확인 후 (비워 두면 카페 이미지에 안 나와요)' : ''} value={npl[r.id] ?? ''} onChange={(e) => setNpl({ ...npl, [r.id]: e.target.value })} />
+                <button type="button" className="nx-x" title="실행 계획에서 빼기 (관심·보유 종목은 그대로)" onClick={() => void hidePlan(r.id, r.name)}>✕</button>
+              </Fragment>
+            ))}
+            {nit.map((x) => (
+              <Fragment key={x.k}>
+                <input className="text nx-pl-name" placeholder="항목 (예: 나스닥100)" value={x.name} onChange={(e) => setNit(nit.map((y) => (y.k === x.k ? { ...y, name: e.target.value } : y)))} />
+                <input className="text" placeholder="계획 한 줄" value={x.body} onChange={(e) => setNit(nit.map((y) => (y.k === x.k ? { ...y, body: e.target.value } : y)))} />
+                <button type="button" className="nx-x" title="이 항목 지우기" onClick={() => { if ((x.name.trim() || x.body.trim()) && !confirm(`'${x.name.trim() || '이 항목'}'을(를) 지울까요?`)) return; setNit(nit.filter((y) => y.k !== x.k)); if (x.id) setNitDel([...nitDel, x.id]); }}>✕</button>
+              </Fragment>
+            ))}
+          </div>
+          <button type="button" className="btn small nx-add" style={{ marginTop: 10 }} onClick={() => setNit([...nit, { k: `n${Date.now()}`, id: 0, name: '', body: '' }])}>+ 항목 추가</button>
+          <span className="muted small" style={{ marginLeft: 10 }}>관심 종목에 넣지 않고 이 주에만 · 다음 주엔 이름만 이어 받아요</span>
+          {planAll.length > planRows.length && <button type="button" className="nx-more" onClick={() => void showAllPlan()}>뺀 종목 {planAll.length - planRows.length}개 다시 보기</button>}
         </section>
       )}
 
       <div className="savebar">
-        {dirty ? <button className="btn primary big" onClick={save}>일지 저장</button> : <span className="saved">✓ 저장됨</span>}
+        {st.s === 'error' ? (
+          <button className="saved err" onClick={() => void saveRef.current()}>저장 안 됨 · 다시 시도</button>
+        ) : st.s === 'saving' || dirty ? (
+          <span className="saved ing">저장 중…</span>
+        ) : (
+          <span className="saved">✓ 자동 저장됨{st.at && ` · ${st.at.toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' })}`}</span>
+        )}
       </div>
-      {tradeOpen && <TradeForm date={day} trade={tradeOpen === 'new' ? null : tradeOpen} stocks={acc.stocks} close={() => setTradeOpen(null)} saved={() => (setTradeOpen(null), load())} toast={toast} />}
+      {tradeOpen && <TradeForm date={day} trade={tradeOpen === 'new' ? null : tradeOpen} stocks={acc.stocks} close={() => setTradeOpen(null)} saved={() => (setTradeOpen(null), void saveRef.current().then(load))} toast={toast} />}
     </div>
   );
 }
@@ -527,6 +739,35 @@ function NoticeBox({ n0, toast }: { n0: Notice | null; toast: Toast }) {
   );
 }
 // 큼직한 날짜 고르기 (브라우저 기본 달력이 너무 작아서): 누르면 아래로 한 달 달력이 펼쳐짐
+/** 다음 주 일정의 날짜 고르기: 누르면 아래로 펼쳐지는 앱 모양 목록 (고른 날 초록 ✓ · 토·일 흐리게) */
+function DayPick({ value, days, onChange, warn }: { value: string; days: string[]; onChange: (v: string) => void; warn?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const off = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    document.addEventListener('mousedown', off);
+    return () => document.removeEventListener('mousedown', off);
+  }, [open]);
+  const wd = (d: string) => new Date(`${d}T00:00:00Z`).getUTCDay();
+  return (
+    <div className="nx-dp" ref={box}>
+      <button type="button" className={`nx-dbtn ${value ? '' : 'empty'} ${warn ? 'warn' : ''}`} onClick={() => setOpen(!open)} title={warn ? '날짜를 골라야 저장돼요' : undefined}>
+        {value ? sd(value) : '날짜'} <span className="c">{open ? '▲' : '▼'}</span>
+      </button>
+      {open && (
+        <div className="nx-dl">
+          {days.map((d) => (
+            <button type="button" key={d} className={`${d === value ? 'on' : ''} ${wd(d) === 0 || wd(d) === 6 ? 'we' : ''}`} onClick={() => (onChange(d), setOpen(false))}>
+              {Number(d.slice(5, 7))}/{Number(d.slice(8, 10))} <small>{WEEK[wd(d)]}</small>
+            </button>
+          ))}
+        </div>
+      )}
+      {warn && <div className="nx-warn">날짜를 골라야 저장돼요</div>}
+    </div>
+  );
+}
 function DatePick({ value, onChange, placeholder = '날짜 고르기', near = '', required = false, right = false }: { value: string; onChange: (v: string) => void; placeholder?: string; near?: string; required?: boolean; right?: boolean }) {
   const [open, setOpen] = useState(false);
   const [ym, setYm] = useState(() => (value || todayKST()).slice(0, 7));
@@ -988,7 +1229,7 @@ export function CalendarPage() {
 }
 
 // ---------- 카페 이미지 ----------
-type WeekData = { week: string; end: string; trades: Trade[]; days: { date: string; mood: string; moodNote: string; thought: string }[]; scenario: string; scenarioUp: string; scenarioDown: string; review: Review; indices: { id: number; name: string; value: number | null; prev: number | null }[] };
+type WeekData = { week: string; end: string; trades: Trade[]; days: { date: string; mood: string; moodNote: string; thought: string }[]; scenario: string; scenarioUp: string; scenarioDown: string; review: Review; indices: { id: number; name: string; value: number | null; prev: number | null }[]; next?: NextWeek; hide?: string[] };
 type TradeRow = Trade & { n: number };
 /** 같은 날·같은 종목·같은 매수/매도는 한 줄로 (예상·실제·심리가 다르거나 사유가 서로 다르게 적혀 있으면 따로) — 수량은 더하고 가격은 수량 반영 평균 */
 function groupTrades(ts: Trade[]): TradeRow[] {
@@ -1069,7 +1310,16 @@ export function CafePage({ date, toast }: { date: string | null; toast: Toast })
   const shownIdx = d.indices.filter((i) => i.value != null);
   const weekIdx = w.indices.filter((i) => i.value != null);
   const rv = w.review;
-  const hasReview = !!(rv.holdNote || rv.feedback || rv.judge || rv.mood);
+  const hide = new Set(w.hide ?? []);
+  const dHide = new Set(d.hide ?? []);
+  const showIssue = !hide.has('issue') && !!rv.issue;
+  const showRv = !hide.has('review') && !!(rv.holdNote || rv.feedback || rv.judge || rv.mood);
+  const hasReview = showIssue || showRv;
+  const nx = w.next;
+  const nxEv = !hide.has('nextEvents') && nx && (nx.events.length > 0 || !!nx.point);
+  const nxSc = !hide.has('nextScenario') && nx && !!(nx.up || nx.down);
+  const nxPlRows = nx ? [...nx.plans, ...(nx.items ?? []).filter((x) => x.body.trim()).map((x) => ({ id: -x.id, name: x.name, body: x.body }))] : [];
+  const nxPl = !hide.has('nextPlan') && nxPlRows.length > 0;
   const fileName = isWeek ? `모의투자주간일지_${w.week}.png` : `모의투자일지_${day}.png`;
   const save = async () => {
     if (!ref.current) return;
@@ -1111,11 +1361,10 @@ export function CafePage({ date, toast }: { date: string | null; toast: Toast })
           <div className="cafe" ref={ref}>
             <div className="row cf-head">
               <b className="ct">{md(w.week, false)} ~ {md(w.end, false)} 모의투자 주간 일지</b>
-              <span className="spacer" />
-              <span className="cf-acc">누적 <AccLine a={acc} withTotal={false} /></span>
             </div>
-            {weekIdx.length > 0 && <div className="cf-idx"><span>한 주 동안</span>{weekIdx.map((i) => <span key={i.id}>{i.name} <b>{fmt(i.value!)}</b> <Chg now={i.value!} before={i.prev} /></span>)}</div>}
-            <CafeScenario s={w.scenario} up={w.scenarioUp} down={w.scenarioDown} />
+            <CafeAcc a={acc} />
+            {weekIdx.length > 0 && <div className="cf-idxw"><div className="cf-idxl">지수 · 지난주 종가 대비</div><IdxGrid list={weekIdx} /></div>}
+            {!hide.has('scenario') && <CafeScenario s={w.scenario} up={w.scenarioUp} down={w.scenarioDown} />}
             <div className="cf-box">
               <div className="row">
                 <div className="cf-lab" style={{ margin: 0 }}>이번 주 매매</div>
@@ -1124,7 +1373,7 @@ export function CafePage({ date, toast }: { date: string | null; toast: Toast })
               </div>
               {w.trades.length ? <CafeTrades trades={w.trades} week hideAmt={hideAmt} hideQty={hideQty} /> : <p className="cp muted" style={{ marginTop: 6 }}>관망</p>}
             </div>
-            {w.days.length > 0 && (
+            {!hide.has('mood') && w.days.length > 0 && (
               <div className="cf-box">
                 <div className="cf-lab">날마다 적은 것</div>
                 <div className="cf-dl">
@@ -1143,6 +1392,8 @@ export function CafePage({ date, toast }: { date: string | null; toast: Toast })
             {hasReview && (
               <div className="cf-box">
                 <div className="cf-lab">이번 주 돌아보기</div>
+                {showIssue && <p className="cp cf-issue"><b>시장</b>{rv.issue}</p>}
+                {showRv && (
                 <div className="cf-two" style={{ marginTop: 6 }}>
                   <div>
                     <div className="row cf-day" style={{ marginBottom: 3, minHeight: 24 }}>계좌 점검 · 보유·매도 결정의 근거</div>
@@ -1157,6 +1408,39 @@ export function CafePage({ date, toast }: { date: string | null; toast: Toast })
                     <p className="cp">{rv.feedback || <span className="muted">—</span>}</p>
                   </div>
                 </div>
+                )}
+              </div>
+            )}
+            {nxEv && (
+              <div className="cf-box">
+                <div className="row"><div className="cf-lab" style={{ margin: 0 }}>다음 주 일정</div><span className="spacer" /><span className="cf-day">{sd(nx!.week).slice(0, -4)} ~ {sd(nx!.end).slice(0, -4)}</span></div>
+                {nx!.events.length > 0 && (
+                  // 날짜 | 일정 | 확인할 것 세 칸 (확인할 것이 하나도 없으면 두 칸)
+                  <div className={`cf-ev ${nx!.events.some((e) => e.note) ? 'n3' : ''}`}>
+                    {nx!.events.some((e) => e.note) && <><span className="cf-evh">날짜</span><span className="cf-evh">일정</span><span className="cf-evh">확인할 것</span></>}
+                    {nx!.events.map((e, k) => (
+                      <Fragment key={e.id}>
+                        <span className="cf-dd">{k > 0 && nx!.events[k - 1].date === e.date ? '' : sd(e.date)}</span>
+                        <span className="cp cf-evt">{e.title}</span>
+                        {nx!.events.some((x) => x.note) && <span className="cp cf-evn">{e.note}</span>}
+                      </Fragment>
+                    ))}
+                  </div>
+                )}
+                {nx!.point && <p className="cp cf-issue" style={{ marginTop: 6 }}><b>관전 포인트</b>{nx!.point}</p>}
+              </div>
+            )}
+            {nxSc && (
+              <div className="cf-box">
+                <div className="cf-lab">다음 주 시나리오</div>
+                {nx!.up && <p className="cp"><span className="up">▲</span> {nx!.up}</p>}
+                {nx!.down && <p className="cp"><span className="down">▼</span> {nx!.down}</p>}
+              </div>
+            )}
+            {nxPl && (
+              <div className="cf-box">
+                <div className="cf-lab">다음 주 실행 계획</div>
+                <div className="cf-pl">{nxPlRows.map((p) => <Fragment key={p.id}><b>{p.name}</b><span className="cp">{p.body}</span></Fragment>)}</div>
               </div>
             )}
           </div>
@@ -1164,14 +1448,13 @@ export function CafePage({ date, toast }: { date: string | null; toast: Toast })
           <div className="cafe" ref={ref}>
             <div className="row cf-head">
               <b className="ct">{md(day)} 모의투자 일지</b>
-              <span className="spacer" />
-              <span className="cf-acc">누적 <AccLine a={acc} withTotal={false} /></span>
             </div>
+            <CafeAcc a={acc} />
             {shownIdx.length > 0 && (
-              <div className="cf-idx">{shownIdx.map((i) => <span key={i.id}>{i.name} <b>{fmt(i.value!)}</b> <Chg now={i.value!} before={i.prev} /></span>)}</div>
+              <div className="cf-idxw"><div className="cf-idxl">지수 · 전날 종가 대비</div><IdxGrid list={shownIdx} /></div>
             )}
-            <CafeScenario s={d.scenario} up={d.scenarioUp ?? ''} down={d.scenarioDown ?? ''} />
-            {(d.journal?.schedule || d.journal?.plan) && (
+            {!dHide.has('scenario') && <CafeScenario s={d.scenario} up={d.scenarioUp ?? ''} down={d.scenarioDown ?? ''} />}
+            {!dHide.has('sched') && (d.journal?.schedule || d.journal?.plan) && (
               <div className="cf-two">
                 {d.journal?.schedule && <div className="cf-box"><div className="cf-lab">주요 일정</div><p className="cp">{d.journal.schedule}</p></div>}
                 {d.journal?.plan && <div className="cf-box"><div className="cf-lab">매매 계획</div><p className="cp">{d.journal.plan}</p></div>}
@@ -1181,13 +1464,13 @@ export function CafePage({ date, toast }: { date: string | null; toast: Toast })
               <div className="row">
                 <div className="cf-lab" style={{ margin: 0 }}>매매</div>
                 <span className="spacer" />
-                {(d.journal?.mood || d.journal?.moodNote) && <span className="cf-day">오늘의 심리</span>}
-                {d.journal?.mood && <span className={`pill on ${d.journal.mood}`}>{MOOD[d.journal.mood]}</span>}
-                {d.journal?.moodNote && <span className="cf-mood">{d.journal.moodNote}</span>}
+                {!dHide.has('mood') && (d.journal?.mood || d.journal?.moodNote) && <span className="cf-day">오늘의 심리</span>}
+                {!dHide.has('mood') && d.journal?.mood && <span className={`pill on ${d.journal.mood}`}>{MOOD[d.journal.mood]}</span>}
+                {!dHide.has('mood') && d.journal?.moodNote && <span className="cf-mood">{d.journal.moodNote}</span>}
               </div>
               {d.trades.length ? <CafeTrades trades={d.trades} week={false} hideAmt={hideAmt} hideQty={hideQty} /> : <p className="cp muted" style={{ marginTop: 6 }}>관망</p>}
             </div>
-            {d.journal?.thought && <div className="cf-box"><div className="cf-lab">그날의 생각</div><p className="cp">{d.journal.thought}</p></div>}
+            {!dHide.has('mood') && d.journal?.thought && <div className="cf-box"><div className="cf-lab">그날의 생각</div><p className="cp">{d.journal.thought}</p></div>}
           </div>
         )}
       </div>
@@ -1311,8 +1594,59 @@ export function SettingsPage({ toast, prefs, setPrefs, part = 'mock' }: { toast:
           <p className="muted small" style={{ margin: '6px 0 0' }}>국내 계좌는 코스피, 해외 계좌는 고른 지수와 비교 (처음 돈을 넣은 날 직전 장 종가부터)</p>
         </section>
       )}
+      <JournalItemsSettings toast={toast} />
       {!prefs.study && <EconSettings toast={toast} />}
     </div>
+  );
+}
+/** 일지 항목 고르기: 끈 항목은 일지 화면·카페 이미지 둘 다에서 숨김 (처음엔 모두 켜짐) */
+const JOURNAL_ITEMS: [string, [string, string, string][]][] = [
+  ['날마다', [
+    ['scenario', '이번 주 시나리오', '일지 맨 위 ▲ 오를 때 / ▼ 내릴 때'],
+    ['sched', '증시 일정 · 매매 계획', '그날 일정 · 이번 주 전체 일정 · 매매 계획'],
+    ['mood', '심리 · 그날의 생각', '오늘의 심리 · 일지(그날의 생각)'],
+  ]],
+  ['주간', [
+    ['issue', '이번 주 시장 이슈', '그 주에 크게 흔들린 이유 한두 줄'],
+    ['review', '계좌 점검 · 피드백', '이번 주 돌아보기'],
+    ['nextEvents', '다음 주 일정', '확인할 것 · 관전 포인트 포함'],
+    ['nextScenario', '다음 주 시나리오', '다음 주 일지 맨 위에 그대로'],
+    ['nextPlan', '다음 주 실행 계획', '보유·관심 종목 · 현금마다 한 줄'],
+  ]],
+];
+function JournalItemsSettings({ toast }: { toast: Toast }) {
+  const [hide, setHide] = useState<string[] | null>(null);
+  useEffect(() => void mi<string[]>('/journal-hide').then(setHide).catch(() => setHide([])), []);
+  const set = async (key: string, on: boolean) => {
+    try {
+      setHide(await mi<string[]>('/journal-hide', { key, on }));
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
+  };
+  if (!hide) return null;
+  return (
+    <section className="card">
+      <h3>일지 항목 고르기</h3>
+      <p className="muted small">안 쓰는 항목은 끄면 일지 화면과 카페 이미지에서 둘 다 사라져요. 적어 둔 내용은 지워지지 않아서 다시 켜면 그대로 나와요.</p>
+      {JOURNAL_ITEMS.map(([g, items]) => (
+        <div key={g}>
+          <div className="pref-g">{g}</div>
+          {items.map(([k, name, desc]) => {
+            const on = !hide.includes(k);
+            return (
+              <div key={k} className="pref">
+                <div className="grow"><b>{name}</b><div className="muted small">{desc}</div></div>
+                <span className="seg">
+                  <button className={on ? 'on' : ''} onClick={() => !on && void set(k, true)}>켜기</button>
+                  <button className={!on ? 'on' : ''} onClick={() => on && void set(k, false)}>끄기</button>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+    </section>
   );
 }
 function StopRuleSettings({ r0, toast, saved }: { r0: StopRule; toast: Toast; saved: () => void }) {

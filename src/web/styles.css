@@ -97,7 +97,7 @@ textarea.text { resize: vertical; line-height: 1.65; }
 .cafe { width: 680px; background: #FAF9F4; border-radius: 20px; padding: 22px 26px; border: 1px solid var(--line); }
 .cafe .ct { font-size: 19px; }
 .cafe .lab { margin: 12px 0 4px; }
-.cafe .cp { margin: 0; font-size: 14.5px; line-height: 1.7; white-space: pre-line; word-break: keep-all; overflow-wrap: anywhere; }
+.cafe .cp { margin: 0; font-size: 14.5px; line-height: 1.7; white-space: pre-line; word-break: keep-all; overflow-wrap: break-word; }
 .g2s { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .chk { display: inline-flex; gap: 6px; align-items: center; font-size: 14px; }
 .ichip { display: inline-flex; align-items: center; gap: 2px; padding: 3px 4px 3px 12px; border-radius: 999px; background: var(--mint); color: var(--main); font-weight: 700; font-size: 14px; }
@@ -604,3 +604,126 @@ tr.dragging .drag-handle { cursor: grabbing; color: var(--main); }
 .cf-dt { padding-bottom: 10px; border-bottom: 1px solid #f0ede5; margin-bottom: 6px; }
 .cf-dt:last-child { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
 .cf-dt .cp { margin-top: 2px; }
+
+/* 주간 돌아보기 · 다음 주 준비 (2026-12-13): 시장 이슈 · 다음 주 일정(+확인할 것) · 다음 주 시나리오 · 실행 계획 · 일지 항목 고르기 */
+.wr-issue { margin: 4px 0 12px; }
+.wr-issue textarea { min-height: 56px; }
+.nx-ev { display: grid; grid-template-columns: 112px 1.1fr 1fr 28px; gap: 8px 10px; align-items: center; margin: 4px 0 10px; }
+.nx-ev input.text { min-height: 40px; }
+.nx-x { border: 0; background: none; color: #b1aea6; font-size: 15px; cursor: pointer; padding: 4px; }
+.nx-x:hover { color: var(--up); }
+.nx-add { color: var(--main); font-weight: 700; }
+.nx-pl { display: grid; grid-template-columns: minmax(130px, 200px) 1fr 28px; gap: 8px 12px; align-items: center; }
+.nx-pl-name { font-weight: 700; }
+.nx-pl input.text { min-height: 40px; }
+.nx-pl-n b { display: block; font-size: 14.5px; }
+.nx-pl-n small { color: var(--muted); font-size: 12px; }
+@media (max-width: 700px) {
+  .nx-ev { grid-template-columns: 1fr 28px; grid-auto-flow: dense; gap: 6px 8px; }
+  .nx-ev > span:nth-child(-n + 4) { display: none; }
+  .nx-ev .nx-dp { grid-column: 1; justify-self: start; margin-top: 8px; }
+  .nx-ev input.text { grid-column: 1 / -1; }
+  .nx-pl { grid-template-columns: 1fr 28px; }
+  .nx-pl-n, .nx-pl-name { grid-column: 1 / -1; }
+}
+.pref-g { font-size: 12.5px; font-weight: 800; color: var(--muted); margin: 12px 0 2px; }
+.cf-issue b { display: inline-block; font-size: 12px; color: var(--main); background: #EAF2EC; border-radius: 6px; padding: 0 7px; margin-right: 7px; }
+.cf-ev { display: grid; grid-template-columns: 82px 1fr; gap: 2px 10px; margin-top: 4px; }
+.cf-ev .cf-dd { font-size: 13px; color: var(--muted); font-weight: 700; padding-top: 2px; white-space: nowrap; }
+.cf-ev .cp { margin: 0; }
+.cf-pl { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; font-size: 14.5px; }
+.cf-pl b { white-space: nowrap; font-size: 14px; }
+.cf-pl .cp { margin: 0; }
+/* 다음 주 일정 날짜 목록 (앱 모양) · 일지 자동 저장 표시 (2026-12-13) */
+.nx-dp { position: relative; }
+.nx-dbtn { display: inline-flex; align-items: center; gap: 5px; font: inherit; font-size: 14px; font-weight: 700; color: #4a463f; background: #fff; border: 1px solid #E6E1D6; border-radius: 999px; padding: 6px 12px; cursor: pointer; white-space: nowrap; }
+.nx-dbtn .c { font-size: 9px; color: #9a958b; }
+.nx-dbtn.empty { color: var(--main); border-style: dashed; }
+.nx-dbtn.warn { border-color: var(--up); color: var(--up); }
+.nx-dl { position: absolute; left: 0; top: calc(100% + 6px); z-index: 20; width: 150px; background: #FAF9F4; border: 1px solid #E3DFD4; border-radius: 14px; padding: 6px; box-shadow: 0 10px 24px rgba(60, 50, 35, .16); display: flex; flex-direction: column; }
+.nx-dl button { display: flex; justify-content: space-between; align-items: center; border: 0; background: none; font: inherit; font-size: 14px; font-weight: 600; color: var(--ink); padding: 7px 12px; border-radius: 10px; cursor: pointer; text-align: left; }
+.nx-dl button small { color: #9a958b; font-weight: 600; font-size: 12.5px; }
+.nx-dl button:hover { background: #EEF3EF; }
+.nx-dl button.we, .nx-dl button.we small { color: #b1aea6; }
+.nx-dl button.on { background: var(--main); color: #fff; }
+.nx-dl button.on small { color: #cfe3d6; }
+.nx-dl button.on small::after { content: " ✓"; }
+.nx-warn { font-size: 11.5px; color: var(--up); margin-top: 3px; white-space: nowrap; }
+.saved.ing { color: var(--muted); background: #fff; }
+.saved.err { color: var(--up); background: #fff; border: 1px solid #EBB7B1; font: inherit; font-weight: 700; cursor: pointer; }
+/* 이번 주 전체 일정 열고 닫기 (2026-12-13) */
+.wk-ev-tg { border: 0; background: none; padding: 2px 0; font: inherit; font-size: 12.5px; font-weight: 700; color: var(--muted); cursor: pointer; }
+.wk-ev-tg .c { font-size: 9px; margin-left: 2px; }
+.wk-ev-tg:hover { color: var(--ink); }
+.nx-more { border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--muted); text-decoration: underline; cursor: pointer; margin-left: 12px; }
+
+/* 일지 글 칸: 내용만큼 늘어나니 스크롤 막대 숨김 */
+.journal textarea { overflow: hidden; resize: none; }
+
+/* 사용 설명서 탭 (2026-12-13) */
+.gd { max-width: 860px; margin: 0 auto; }
+.gd h2 { margin-bottom: 2px; }
+.gd-sub { margin-bottom: 14px; }
+.gd-card { padding: 14px 22px; }
+.gd-g { font-size: 13px; font-weight: 800; color: var(--muted); margin: 2px 0 6px; }
+.gd-item { border-bottom: 1px solid #ECE7DC; }
+.gd-item:last-child { border-bottom: 0; }
+.gd-item summary { list-style: none; cursor: pointer; padding: 11px 2px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.gd-item summary::-webkit-details-marker { display: none; }
+.gd-a { color: var(--main); font-size: 11px; width: 12px; transition: transform .15s; }
+.gd-item[open] .gd-a { transform: rotate(90deg); }
+.gd-t { font-weight: 700; }
+.gd-item summary small { color: var(--muted); font-size: 13.5px; }
+.gd-body { padding: 0 4px 14px 24px; font-size: 15px; }
+.gd-body ul { margin: 2px 0 10px; padding-left: 18px; }
+.gd-body li { margin: 5px 0; }
+.gd-go { display: inline-block; background: #fff; border: 1px solid #E6E1D6; color: var(--main); font-weight: 700; font-size: 14px; border-radius: 999px; padding: 5px 15px; }
+.gd-news { background: #fff; border: 1px solid #ECE7DC; border-radius: 14px; padding: 9px 14px; margin-bottom: 8px; }
+.gd-d { font-size: 12.5px; color: var(--muted); font-weight: 700; }
+.gd-news b { display: block; margin-top: 1px; }
+.gd-news span { font-size: 14px; color: #4a463f; }
+.gd-more { border: 0; background: none; font: inherit; font-size: 14px; color: var(--muted); text-decoration: underline; cursor: pointer; padding: 2px 0; }
+.gd-seg { display: inline-flex; background: #E9E5DA; border-radius: 999px; padding: 4px; margin: 4px 0 14px; }
+.gd-seg button { border: 0; background: none; font: inherit; font-weight: 700; color: #5d584f; padding: 7px 22px; border-radius: 999px; cursor: pointer; }
+.gd-seg button.on { background: var(--main); color: #fff; }
+.gd-tip { background: #fff4d6; border-radius: 12px; padding: 10px 14px; font-size: 14px; margin-bottom: 20px; }
+@media (max-width: 640px) { .gd-card { padding: 12px 16px; } .gd-body { padding-left: 14px; } }
+/* 휴대폰: 큰 탭이 셋이라 로고 아래 둘째 줄로 */
+@media (max-width: 520px) { .top { flex-wrap: wrap; row-gap: 8px; } .top nav { order: 3; width: 100%; } .top nav a { padding: 6px 14px; font-size: 14.5px; } }
+
+/* 카페 한 주 이미지 · 다음 주 일정: 날짜 | 일정 | 확인할 것 세 칸 (2026-12-13) */
+.cf-ev { gap: 0 10px; }
+.cf-ev > * { padding: 5px 0; border-top: 1px solid #F0ECE3; }
+.cf-ev > .cf-evh, .cf-ev > .cf-dd:first-child, .cf-ev > .cf-dd:first-child + .cf-evt { border-top: 0; }
+.cf-ev.n3 { grid-template-columns: 82px minmax(0, .9fr) minmax(0, 1.3fr); }
+.cf-evh { font-size: 12px; color: var(--muted); font-weight: 700; padding: 0 0 2px; }
+.cf-ev .cf-dd { padding-top: 7px; }
+.cf-evt { font-weight: 700; }
+.cf-evn { color: #5b5750; font-size: 14.5px; }
+
+/* 카페 이미지: 사파리에서 이미지로 만들 때 글자 폭이 조금 넓어져 칸 안에서 줄이 넘어가며 겹침 → 한 덩어리는 줄바꿈 금지 (2026-12-13) */
+.cafe .cf-idx > span, .cafe .acct > span, .cafe .bench-mini, .cafe .cf-day { white-space: nowrap; }
+.cafe .cf-idx { gap: 6px 16px; }
+
+/* 카페 이미지 지수 칸: 바둑판 · 값과 등락은 오른쪽 맞춤 (2026-12-14) — 칸 수는 폭에 맞춰, 테두리는 첫 줄·첫 칸만 숨김 */
+.cf-idxw { margin-bottom: 10px; }
+.cf-idxl { font-size: 12px; color: var(--muted); margin: 0 0 4px 2px; }
+.cf-idx2o { background: #F1EEE5; border-radius: 12px; overflow: hidden; }
+.cf-idx2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); margin: -1px 0 0 -1px; }
+.cf-idx2 .c { padding: 6px 12px; border-left: 1px solid #E4DFD3; border-top: 1px solid #E4DFD3; line-height: 1.35; }
+.cf-idx2 small { display: block; font-size: 12px; color: var(--muted); }
+.cf-idx2 .c > div { text-align: right; white-space: nowrap; font-size: 12.5px; }
+.cf-idx2 b { font-size: 14px; font-weight: 700; color: var(--ink); }
+
+/* 카페 이미지 맨 위 누적 수익률: 누적 전체 | 국내 | 해외 세 칸, 낮게 (2026-12-14) */
+.cf-acc3 { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: #fff; border: 1px solid #ECE7DC; border-radius: 12px; overflow: hidden; margin: 8px 0 10px; }
+.cf-acc3 > div { padding: 5px 12px 6px; border-left: 1px solid #ECE7DC; line-height: 1.4; }
+.cf-acc3 > div:first-child { border-left: 0; }
+.cf-acc3 > .t { background: #F4F8F5; }
+.cf-acc3 small { display: block; font-size: 11.5px; color: var(--muted); }
+.cf-acc3 b { font-size: 15px; }
+.cf-acc3 .amt { font-size: 12px; color: #5b5750; margin-left: 5px; }
+.cf-acc3 .bm { display: block; font-size: 11.5px; color: var(--muted); }
+/* 누적 세 칸도 지수 칸처럼: 이름표는 왼쪽 위, 수치는 오른쪽 맞춤 (2026-12-14) */
+.cf-acc3 > div { text-align: right; white-space: nowrap; }
+.cf-acc3 small { text-align: left; }

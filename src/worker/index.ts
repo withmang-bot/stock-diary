@@ -26,7 +26,7 @@ async function api(request: Request, env: Env): Promise<Response> {
   try {
     if (path === '/status') {
       const inn = await loggedIn(env, request);
-      return json({ setup: !(await hasPassword(env)), in: inn, prefs: inn ? await prefs(env) : null });
+      return json({ setup: !(await hasPassword(env)), in: inn, prefs: inn ? await prefs(env) : null, upd: inn ? (await getSetting(env, 'upd_ok')) !== null : null });
     }
     if (path === '/setup' && method === 'POST') {
       if (await hasPassword(env)) return json({ error: '이미 비밀번호를 정했어요. 로그인해 주세요.' }, 400);
@@ -58,6 +58,8 @@ async function api(request: Request, env: Env): Promise<Response> {
       }
       return json({ seen: seen ?? '' });
     }
+    // 설치 마무리: 자동 업데이트 켜기를 마침 ('on' = 앱이 깃허브에서 확인, 'private' = 비공개라 본인이 확인)
+    if (path === '/update-done' && method === 'POST') return json((await setSetting(env, 'upd_ok', b.how === 'private' ? 'private' : 'on'), ok));
     if (path === '/news/seen' && method === 'POST') return json((await setSetting(env, 'news_seen', String(b.id ?? '').slice(0, 40)), ok));
     for (const route of [econRoute, mockRoute]) {
       const r = await route(env, path, method, b, q);

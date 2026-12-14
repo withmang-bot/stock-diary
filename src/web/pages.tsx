@@ -1394,20 +1394,19 @@ export function CafePage({ date, toast }: { date: string | null; toast: Toast })
                 <div className="cf-lab">이번 주 돌아보기</div>
                 {showIssue && <p className="cp cf-issue"><b>시장</b>{rv.issue}</p>}
                 {showRv && (
-                <div className="cf-two" style={{ marginTop: 6 }}>
-                  <div>
-                    <div className="row cf-day" style={{ marginBottom: 3, minHeight: 24 }}>계좌 점검 · 보유·매도 결정의 근거</div>
+                <>
+                  <div className="cf-rvsec">
+                    <div className="cf-rvh">계좌 점검 · 보유·매도 결정의 근거</div>
                     <p className="cp">{rv.holdNote || <span className="muted">—</span>}</p>
                   </div>
-                  <div>
-                    <div className="row" style={{ gap: 6, marginBottom: 3, minHeight: 24 }}>
-                      <span className="cf-day">피드백</span>
-                      {rv.judge && <span className={`pill on ${rv.judge}`}>{rv.judge === 'o' ? '판단 맞음' : '판단 틀림'}</span>}
-                      {rv.mood && <span className={`pill on ${rv.mood}`}>{rv.mood === 'keep' ? '심리 지킴' : '심리 흔들림'}</span>}
+                  <div className="cf-rvsec">
+                    <div className="cf-rvh">피드백
+                      {rv.judge && <span className={`cf-chip ${rv.judge === 'x' ? 'bad' : ''}`}>{rv.judge === 'o' ? '판단 맞음' : '판단 틀림'}</span>}
+                      {rv.mood && <span className={`cf-chip ${rv.mood === 'shaken' ? 'bad' : ''}`}>{rv.mood === 'keep' ? '심리 지킴' : '심리 흔들림'}</span>}
                     </div>
                     <p className="cp">{rv.feedback || <span className="muted">—</span>}</p>
                   </div>
-                </div>
+                </>
                 )}
               </div>
             )}

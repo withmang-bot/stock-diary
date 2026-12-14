@@ -3,6 +3,7 @@
 // - 복사가 실패하면 깃허브 창을 열지 않고 알려 줌 (예전에 복사 실패 → 클립보드에 남은 저장소 주소가 대신 붙여넣어진 일)
 // - 파일이 있어도 내용이 원본 장치가 아니면 '내용이 잘못됐어요' + 고치기 화면 (공개 저장소만 확인 가능)
 // 가계부 앱과 같은 파일 (UPSTREAM만 다름)
+// setup: 설치 마무리 화면용 — 제목 줄 대신 상태만, 켜짐이 확인되면 onDone('on'), 비공개 저장소는 본인 확인 후 onDone('private')
 import { useEffect, useState } from 'react';
 
 const FILE = '.github/workflows/sync-upstream.yml';
@@ -25,12 +26,14 @@ function cloudflareId() {
   return p.length === 4 && p[2] === 'workers' && p[3] === 'dev' ? p[1] : '';
 }
 
-export function UpdateKit({ upstream, storageKey }: { upstream: string; storageKey: string }) {
+export function UpdateKit({ upstream, storageKey, setup, onDone }: { upstream: string; storageKey: string; setup?: boolean; onDone?: (how: 'on' | 'private') => void }) {
   const [url, setUrl] = useState(() => localStorage.getItem(storageKey) ?? '');
   const [state, setState] = useState<State>('');
   const [copied, setCopied] = useState(false);
   const [copyFail, setCopyFail] = useState(false);
   const [yml, setYml] = useState('');
+  const [priv, setPriv] = useState(false);
+  const [privAsk, setPrivAsk] = useState(false); // 비공개 화면을 열 때 주소가 없었으면 주소 칸을 계속 보여 줌
   // 사파리는 버튼 누른 '그 순간'에만 복사·새 창을 허락해서, 원본 내용은 미리 받아 둔다
   useEffect(() => void fetch(`https://raw.githubusercontent.com/${upstream}/main/${FILE}`).then((r) => r.text()).then((t) => t.includes('upstream') && setYml(t)).catch(() => {}), [upstream]);
   const repo = parseRepo(url);
@@ -50,6 +53,14 @@ export function UpdateKit({ upstream, storageKey }: { upstream: string; storageK
     }
   };
   useEffect(() => void check(repo), []);
+  // 깃허브에서 저장하고 이 화면으로 돌아오면 저절로 다시 확인
+  useEffect(() => {
+    const again = () => document.visibilityState === 'visible' && state !== 'on' && repo && check(repo);
+    addEventListener('focus', again);
+    document.addEventListener('visibilitychange', again);
+    return () => (removeEventListener('focus', again), document.removeEventListener('visibilitychange', again));
+  });
+  useEffect(() => void (setup && state === 'on' && onDone?.('on')), [state]);
   const fix = state === 'bad';
   // 넣은 아이디가 앱 주소 속 아이디와 같고 그 저장소가 없을 때만 (두 아이디가 우연히 같은 분은 저장소가 있으니 안 뜸)
   const cfId = cloudflareId();
@@ -85,19 +96,31 @@ export function UpdateKit({ upstream, storageKey }: { upstream: string; storageK
       });
   };
   return (
-    <section className="card">
+    <section className={setup ? 'upd-setup' : 'card'}>
+      {setup && priv ? (
+        <div className="upd-priv">
+          <div className="upd-box plain">
+            비공개 저장소는 앱이 확인할 수 없어요.<br />
+            아래 버튼으로 내 깃허브 <b>Actions</b> 화면을 열어 <b>'원본에서 업데이트 받기'</b>가 보이면 켜진 거예요.
+          </div>
+          {privAsk && <input className="text" placeholder="내 깃허브 저장소 주소 (예: https://github.com/깃허브아이디/stock-diary)" value={url} onChange={(e) => setUrl(e.target.value)} />}
+          <button className="btn big line" disabled={!repo} onClick={() => (localStorage.setItem(storageKey, url.trim()), window.open(`https://github.com/${repo}/actions`, '_blank', 'noopener'))}>내 Actions 화면 열기</button>
+          <button className="btn primary big" disabled={!repo} onClick={() => onDone?.('private')}>보였어요, 설치 마치기</button>
+          <button className="linkbtn" onClick={() => setPriv(false)}>← 돌아가기</button>
+        </div>
+      ) : (<>
       <div className="row">
-        <h3 style={{ margin: 0 }}>자동 업데이트 켜기 (한 번만)</h3>
+        {!setup && <h3 style={{ margin: 0 }}>자동 업데이트 켜기 (한 번만)</h3>}
         <span className="spacer" />
         {state === 'on' && <span className="upd on">켜져 있어요 ✓</span>}
         {state === 'off' && <span className="upd off">꺼져 있어요</span>}
         {state === 'bad' && <span className="upd off">내용이 잘못됐어요</span>}
         {state === 'checking' && <span className="muted small">확인 중…</span>}
       </div>
-      <details className="upd-help">
+      {!setup && <details className="upd-help">
         <summary>자동 업데이트란?</summary>
         <p className="muted small">새 기능이 생기면 매일 새벽 3시에 내 앱으로 받아 오는 장치. 설치할 때 이 장치가 빠지는 경우가 있어서, 아래에서 한 번만 켜 주면 됨. 적어 둔 기록은 그대로.</p>
-      </details>
+      </details>}
       <div className="row wrap" style={{ gap: 8, marginTop: 8 }}>
         <input className="text" style={{ flex: 1, minWidth: 260 }} placeholder="내 깃허브 저장소 주소 (예: https://github.com/깃허브아이디/stock-diary)" value={url} onChange={(e) => (setUrl(e.target.value), setState(''), setCopyFail(false), setCopied(false))} onBlur={() => check(parseRepo(url))} />
         <button className="btn primary" disabled={!repo || state === 'on' || cfMistake} onClick={open}>{fix ? '고치러 가기' : '업데이트 장치 만들기'}</button>
@@ -141,18 +164,20 @@ export function UpdateKit({ upstream, storageKey }: { upstream: string; storageK
             <img className="upd-img" src="/paste-here.png" alt="깃허브 화면: 맨 위 이름 칸은 건드리지 말고, 아래 넓은 칸을 먼저 클릭한 뒤 붙여넣기" />
           </li>
           <li>오른쪽 위 초록 <b>Commit changes…</b> → 한 번 더 초록 <b>Commit changes</b></li>
-          <li>이 화면으로 돌아와 새로고침 → '켜져 있어요 ✓'</li>
+          <li>이 화면으로 돌아오면 저절로 확인 → '켜져 있어요 ✓'</li>
         </ol>
       )}
       {copied && state !== 'on' && <p className="upd-ok">✓ 장치 내용 복사 완료 — 깃허브 {fix ? '고치기 화면에서 안의 글 모두 지운 뒤' : '아래 넓은 칸 먼저 클릭 후'} 붙여넣기</p>}
 
-      {state === 'off' && !cfMistake && (
+      {state === 'off' && !cfMistake && !setup && (
         <details className="upd-help">
           <summary>이미 만들었는데 '꺼져 있어요'라면?</summary>
           <p className="muted small">비공개 저장소는 여기서 확인 불가 — 깃허브 내 저장소 › Actions 탭에 '원본에서 업데이트 받기'가 보이면 켜진 것. 깃허브 화면이 '페이지를 찾을 수 없다'로 나오면 깃허브 로그인 먼저.</p>
         </details>
       )}
       {state === 'err' && <p className="muted small">주소를 확인해 주세요 (깃허브에서 내 저장소 화면 주소를 그대로 복사).</p>}
+      {setup && <button className="linkbtn small" onClick={() => (setPrivAsk(!repo), setPriv(true))}>저장소를 비공개로 만들었어요</button>}
+      </>)}
     </section>
   );
 }

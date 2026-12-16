@@ -34,6 +34,7 @@ export function UpdateKit({ upstream, storageKey, setup, onDone }: { upstream: s
   const [yml, setYml] = useState('');
   const [priv, setPriv] = useState(false);
   const [privAsk, setPrivAsk] = useState(false); // 비공개 화면을 열 때 주소가 없었으면 주소 칸을 계속 보여 줌
+  const [noRepo, setNoRepo] = useState(false); // 저장소 자체가 없음 (파일만 없는 것과 구분)
   // 사파리는 버튼 누른 '그 순간'에만 복사·새 창을 허락해서, 원본 내용은 미리 받아 둔다
   useEffect(() => void fetch(`https://raw.githubusercontent.com/${upstream}/main/${FILE}`).then((r) => r.text()).then((t) => t.includes('upstream') && setYml(t)).catch(() => {}), [upstream]);
   const repo = parseRepo(url);
@@ -42,7 +43,11 @@ export function UpdateKit({ upstream, storageKey, setup, onDone }: { upstream: s
     setState('checking');
     try {
       const res = await fetch(`https://api.github.com/repos/${r}/contents/${FILE}`);
-      if (res.status === 404) return setState('off');
+      if (res.status === 404) {
+        // 파일이 없을 때, 저장소 자체도 없는지 따로 확인 (클라우드플레어 아이디를 넣은 실수 알아보기용)
+        setNoRepo((await fetch(`https://api.github.com/repos/${r}`).catch(() => null))?.status === 404);
+        return setState('off');
+      }
       if (!res.ok) return setState('err');
       const j = (await res.json()) as { content?: string };
       const text = j.content ? decodeB64(j.content) : '';
@@ -62,9 +67,9 @@ export function UpdateKit({ upstream, storageKey, setup, onDone }: { upstream: s
   });
   useEffect(() => void (setup && state === 'on' && onDone?.('on')), [state]);
   const fix = state === 'bad';
-  // 넣은 아이디가 앱 주소 속 아이디와 같고 그 저장소가 없을 때만 (두 아이디가 우연히 같은 분은 저장소가 있으니 안 뜸)
+  // 넣은 아이디가 앱 주소 속 아이디와 같고 '저장소 자체'가 없을 때만 (두 아이디가 우연히 같은 분은 저장소가 있으니 안 뜸)
   const cfId = cloudflareId();
-  const cfMistake = state === 'off' && !!cfId && repo?.split('/')[0].toLowerCase() === cfId;
+  const cfMistake = state === 'off' && noRepo && !!cfId && repo?.split('/')[0].toLowerCase() === cfId;
   const open = () => {
     if (!repo) return;
     if (repo.toLowerCase() === upstream.toLowerCase()) return alert('원본 주소가 아니라, 설치할 때 내 깃허브에 만들어진 저장소 주소를 넣어 주세요.');
